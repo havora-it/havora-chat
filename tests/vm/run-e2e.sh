@@ -165,8 +165,19 @@ check "Zwei AD-Nutzer chatten in einem Raum (Nachricht kommt an)" ext chat
 check "Konten in MAS nur aus dem AD: 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 Passwörter" sut "systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec havora-db-postgres psql -U postgres -d mas -Atc 'select count(*) from users; select count(*) from upstream_oauth_links; select count(*) from user_passwords' | tr '\\n' ' ' | tee /dev/stderr | grep -qx '2 2 0 '"
 check "Mail-Benachrichtigung über SMTP eingerichtet (Synapse)" sut "grep -q 'smtp_host: \"10.77.0.1\"' /srv/hv/chat/synapse.yaml"
 
-echo "== Föderation aus"
-check "Server-zu-Server-API von außen zu" ext federation-off
+echo "== Föderation (havora-chat federation)"
+check "Föderation off (Standard): Server-zu-Server-API von außen zu" ext federation off
+check "havora-chat federation status: off, von außen zu" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
+check "havora-chat federation open --yes" sut "havora-chat federation open --yes >/tmp/fed.log 2>&1 || { tail -20 /tmp/fed.log; exit 1; }; grep -q 'mode: open' /var/lib/havora/havora.yaml"
+check "Föderation open: von außen erreichbar" ext federation open
+check "havora-chat federation status: open, erreichbar" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: open' /tmp/fed.txt && grep -q '^Von außen: .* erreichbar (HTTP 200)' /tmp/fed.txt"
+check "havora-chat federation allowlist partner.example --yes" sut "havora-chat federation allowlist partner.example --yes >/tmp/fed.log 2>&1 || { tail -20 /tmp/fed.log; exit 1; }"
+check "Föderation allowlist: partner.example ja, fremd.example nein" ext federation allowlist partner.example fremd.example
+check "allow und deny: zweiter Server in die Allowlist und wieder heraus" sut "havora-chat federation allow zweit.example --no-apply >/dev/null && grep -q zweit.example /var/lib/havora/havora.yaml && havora-chat federation deny zweit.example --yes >/tmp/fed.log 2>&1 && ! grep -q zweit.example /var/lib/havora/havora.yaml && ! grep -q zweit.example /srv/hv/chat/synapse.yaml && grep -q partner.example /srv/hv/chat/synapse.yaml"
+check "Ungültiger Servername abgewiesen, Antwortdatei unverändert" sut "cp /var/lib/havora/havora.yaml /tmp/vorher.yaml; ! havora-chat federation allow 'kein server' --yes 2>/tmp/fed.err; grep -q 'kein gültiger Matrix-Servername' /tmp/fed.err && cmp -s /tmp/vorher.yaml /var/lib/havora/havora.yaml"
+check "havora-chat federation off --yes" sut "havora-chat federation off --yes >/tmp/fed.log 2>&1 || { tail -20 /tmp/fed.log; exit 1; }"
+check "Föderation wieder off: von außen zu" ext federation off
+check "Idempotenz nach dem Umschalten" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== Element Call"
 check "LiveKit-JWT über lk-jwt-service, LiveKit validiert (extern)" ext call
@@ -187,6 +198,7 @@ check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until sys
 check "Chat-Container healthy nach Neustart" healthy chat "synapse mas element-web livekit lk-jwt"
 check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Föderation nach Neustart weiter off und zu (havora-chat federation status)" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-bert && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
 check "Speicher nach Neustart" memory "nach Neustart"

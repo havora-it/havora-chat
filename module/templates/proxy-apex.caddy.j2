@@ -4,6 +4,14 @@
 # Matrix-Adressen @name:{{ config.domain.primary }}: Delegation an
 # {{ hostname('matrix') }} für Apps (client) und andere Server bzw.
 # lk-jwt-service (server)
+{%- if config.chat.federation.mode == 'off' %}
+# Föderation aus: Server-Erkennung nur für den Server selbst (lk-jwt-service)
+@chat_wk_server_extern {
+	path /.well-known/matrix/server
+	not remote_ip {{ ([config.access.wireguard.address | network] + config.access.internal_networks + ["127.0.0.0/8", "::1"]) | join(" ") }}
+}
+error @chat_wk_server_extern "Föderation ist aus" 404
+{%- endif %}
 @chat_wk_server path /.well-known/matrix/server
 handle @chat_wk_server {
 	header Content-Type application/json

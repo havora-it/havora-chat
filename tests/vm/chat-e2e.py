@@ -233,11 +233,9 @@ def step_element():
     if hs["base_url"] != f"https://{host('matrix')}" or hs["server_name"] != identity.domain():
         fail(f"config.json: {hs}")
     for base in (f"https://{identity.domain()}", f"https://{host('matrix')}"):
-        server = b.json("GET", f"{base}/.well-known/matrix/server")
         client = b.json("GET", f"{base}/.well-known/matrix/client")
-        if server != {"m.server": f"{host('matrix')}:443"} or \
-                client["m.homeserver"]["base_url"] != f"https://{host('matrix')}":
-            fail(f".well-known unter {base}: {server} {client}")
+        if client["m.homeserver"]["base_url"] != f"https://{host('matrix')}":
+            fail(f".well-known/matrix/client unter {base}: {client}")
     meta = b.json("GET", f"https://{host('matrix')}/_matrix/client/v1/auth_metadata")
     flows = b.json("GET", f"https://{host('matrix')}/_matrix/client/v3/login")
     types = sorted(f["type"] for f in flows.get("flows", []))
@@ -312,9 +310,63 @@ def step_chat():
     print(f"OK Raum {room}: e2e-bert eingeladen und beigetreten, Nachricht von e2e-anna bei e2e-bert angekommen")
 
 
+def federation_denied(server):
+    """Fragt Synapse nach einem Profil auf server: True, wenn Synapse die Föderation dorthin verweigert."""
+    status, _, data = matrix(token("e2e-anna")).request(
+        "GET", f"https://{host('matrix')}/_matrix/client/v3/profile/" + urllib.parse.quote(f"@x:{server}"))
+    return status == 403 and b"M_FORBIDDEN" in data, status
+
+
+def well_known_server():
+    out = []
+    for base in (f"https://{identity.domain()}", f"https://{host('matrix')}"):
+        status, _, data = Browser().request("GET", f"{base}/.well-known/matrix/server")
+        out.append((status, data))
+    return out
+
+
+def step_federation(mode, allowed=None, denied=None):
+    """Föderation nach Modus: von außen erreichbar (open, allowlist) bzw. zu (off); Synapse
+    verweigert Server außerhalb der Allowlist (ohne zweiten Server: Profilabfrage über die Client-API)."""
+    if mode == "off":
+        step_federation_off()
+        ok, status = federation_denied("partner.example")
+        if not ok:
+            fail(f"Föderation off, Synapse fragt trotzdem partner.example an (HTTP {status})")
+        print("OK Föderation off: Synapse verweigert auch ausgehend (partner.example 403 M_FORBIDDEN)")
+        return
+    b = Browser()
+    keys = b.json("GET", f"https://{host('matrix')}/_matrix/key/v2/server")
+    version = b.json("GET", f"https://{host('matrix')}/_matrix/federation/v1/version")
+    if keys.get("server_name") != identity.domain() or "server" not in version:
+        fail(f"Server-zu-Server-API: {keys.get('server_name')} {version}")
+    for status, data in well_known_server():
+        if status != 200 or json.loads(data) != {"m.server": f"{host('matrix')}:443"}:
+            fail(f".well-known/matrix/server: HTTP {status} {data[:100]!r}")
+    if mode == "allowlist":
+        ok, status = federation_denied(denied)
+        if not ok:
+            fail(f"allowlist: {denied} nicht verweigert (HTTP {status})")
+        ok, status = federation_denied(allowed)
+        if ok:
+            fail(f"allowlist: {allowed} verweigert, steht aber in der Allowlist")
+        extra = f"; {denied} verweigert (403), {allowed} versucht (HTTP {status}, Server gibt es nicht)"
+    else:
+        ok, status = federation_denied("partner.example")
+        if ok:
+            fail("open: Synapse verweigert partner.example")
+        extra = f"; partner.example versucht (HTTP {status}, Server gibt es nicht)"
+    print(f"OK Föderation {mode}: /_matrix/key/v2/server und federation/v1/version von außen erreichbar "
+          f"({keys['server_name']}, {version['server'].get('name')} {version['server'].get('version')}), "
+          f".well-known/matrix/server unter Hauptdomain und matrix{extra}")
+
+
 def step_federation_off():
     """Server-zu-Server-API von außen zu, openid/userinfo erreichbar (Synapse antwortet selbst)."""
     b = Browser()
+    for status, data in well_known_server():
+        if status != 404:
+            fail(f".well-known/matrix/server bei Föderation off von außen: HTTP {status}")
     for path in ("/_matrix/federation/v1/version", "/_matrix/key/v2/server",
                  "/_matrix/federation/v1/query/profile?user_id=%40e2e-anna%3A" + identity.domain()):
         status, _, data = b.request("GET", f"https://{host('matrix')}{path}")
@@ -328,8 +380,8 @@ def step_federation_off():
         status, _, _ = b.request("GET", f"https://{host('matrix')}{path}")
         if status != 403:
             fail(f"{path} von außen: HTTP {status}, erwartet 403")
-    print("OK Föderation aus: /_matrix/federation/*, /_matrix/key/* 403; openid/userinfo erreicht Synapse (401 "
-          "ohne gültiges Token); /_synapse/admin und /_synapse/mas von außen 403")
+    print("OK Föderation aus: /_matrix/federation/*, /_matrix/key/* 403, .well-known/matrix/server 404; "
+          "openid/userinfo erreicht Synapse (401 ohne gültiges Token); /_synapse/admin und /_synapse/mas von außen 403")
 
 
 def jwt_claims(jwt):
@@ -387,7 +439,8 @@ def main():
         fail("Schritt fehlt")
     step, args = sys.argv[1], sys.argv[2:]
     steps = {"element": step_element, "login": step_login, "profile": step_profile, "chat": step_chat,
-             "federation-off": step_federation_off, "call": step_call, "tcp": step_tcp}
+             "federation-off": step_federation_off, "federation": step_federation, "call": step_call,
+             "tcp": step_tcp}
     if step not in steps:
         fail(f"unbekannter Schritt {step}")
     steps[step](*args)

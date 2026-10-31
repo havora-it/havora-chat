@@ -224,7 +224,11 @@ def test_proxy_routes():
     assert 'error @chat_federation "Föderation ist aus" 403' in text
     assert "not path /_matrix/federation/v1/openid/userinfo" in text
     assert "not remote_ip 10.77.0.0/24 192.168.10.0/24 127.0.0.0/8 ::1" in text
-    assert "@chat_federation" not in render("proxy.caddy.j2", configured(federation={"mode": "open"}))
+    assert "@chat_wk_server_extern" in text
+    open_ = render("proxy.caddy.j2", configured(federation={"mode": "open"}))
+    assert "@chat_federation" not in open_ and "@chat_wk_server_extern" not in open_
+    assert "@chat_wk_server_extern" in render("proxy-apex.caddy.j2")
+    assert "@chat_wk_server_extern" not in render("proxy-apex.caddy.j2", configured(federation={"mode": "open"}))
     apex = render("proxy-apex.caddy.j2")
     server = re.search(r"respond `(.*?)` 200", apex).group(1)
     assert json.loads(server) == {"m.server": "matrix.muster.de:443"}

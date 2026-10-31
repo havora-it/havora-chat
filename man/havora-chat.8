@@ -1,0 +1,91 @@
+.TH HAVORA-CHAT 8 "2026-10-31" "havora-chat 0.1.0" "Havora Workspace"
+.SH NAME
+havora-chat \- Chat (Matrix) von Havora Workspace verwalten: Föderation schalten
+.SH ÜBERSICHT
+.B havora-chat
+.RB [ \-c
+.IR antwortdatei ]
+.B federation status
+.br
+.B havora-chat federation
+.BR off | open
+.RB [ \-\-yes | \-\-no\-apply ]
+.br
+.B havora-chat federation allowlist
+.RI [ server " …]"
+.RB [ \-\-yes | \-\-no\-apply ]
+.br
+.B havora-chat federation
+.BR allow | deny
+.IR server " …"
+.RB [ \-\-yes | \-\-no\-apply ]
+.SH BESCHREIBUNG
+Schaltet die Föderation des Matrix-Servers (Synapse) mit anderen
+Matrix-Servern, ohne die Antwortdatei von Hand zu bearbeiten. Geändert wird
+\fBchat.federation\fR in der Antwortdatei (Standard
+\fI/var/lib/havora/havora.yaml\fR): Sie bleibt die einzige Quelle der
+Einstellung. Danach prüft \fBhavora validate\fR die Datei (scheitert die
+Prüfung, bleibt die alte Fassung), und \fBhavora apply\fR wendet sie an:
+nach Rückfrage, mit \fB\-\-yes\fR sofort, mit \fB\-\-no\-apply\fR gar nicht.
+Andere Abschnitte der Antwortdatei bleiben zeilengenau erhalten;
+Kommentare innerhalb des Abschnitts \fBchat\fR gehen verloren.
+.PP
+Mit \fBhavora apply\fR folgen Synapse und havora-proxy dem Modus. Bei
+\fBoff\fR bietet Synapse die Server-zu-Server-API nicht an und weist jede
+Verbindung zu anderen Servern ab; havora-proxy beantwortet
+\fI/_matrix/federation/*\fR und \fI/_matrix/key/*\fR mit 403 (außer
+\fIopenid/userinfo\fR für die Anrufe) und \fI/.well-known/matrix/server\fR
+nur für den Server selbst. Bei \fBopen\fR und \fBallowlist\fR ist beides
+öffentlich; bei \fBallowlist\fR spricht Synapse nur mit den eingetragenen
+Servern. Die Firewall bleibt gleich: Die Föderation läuft über 443.
+.SH AKTIONEN
+.TP
+.B status
+Modus, Allowlist und ob die Server-zu-Server-API von außen erreichbar ist
+(Abfrage von \fI/_matrix/key/v2/server\fR über havora-proxy). Exit-Code 1,
+wenn der Zustand vom Modus abweicht (\fBhavora apply\fR ausstehend).
+.TP
+.B off
+Nur interne Kommunikation (Standard).
+.TP
+.B open
+Offene Föderation mit allen Matrix-Servern; braucht mehr Speicher und
+Platz, große fremde Räume begrenzt \fBchat.federation.limit_remote_rooms\fR.
+.TP
+.BI allowlist " " "\fR[\fPserver …\fR]\fP"
+Nur mit den Servern der Allowlist; genannte Server kommen dazu. Eine leere
+Allowlist ist ein Fehler.
+.TP
+.BI allow " server …"
+Server in die Allowlist aufnehmen (der Modus bleibt).
+.TP
+.BI deny " server …"
+Server aus der Allowlist entfernen. Die letzte darf im Modus
+\fBallowlist\fR nicht entfernt werden.
+.PP
+\fIserver\fR ist der Matrix-Servername (\fBserver_name\fR, der Teil hinter
+dem Doppelpunkt der Adressen), z. B. \fBpartner.de\fR, nicht der Name des
+Rechners.
+.SH OPTIONEN
+.TP
+.BR \-c ", " \-\-config " \fIdatei\fR"
+Antwortdatei (Standard \fI/var/lib/havora/havora.yaml\fR).
+.TP
+.BR \-y ", " \-\-yes
+Ohne Rückfrage anwenden.
+.TP
+.B \-\-no\-apply
+Nur die Antwortdatei ändern.
+.SH EXIT-CODES
+0: in Ordnung; 1: Fehler bei Prüfung oder Anwendung bzw. Zustand weicht
+ab; 2: ungültige Eingabe (z. B. kein gültiger Servername).
+.SH BEISPIELE
+.nf
+havora-chat federation status
+havora-chat federation allowlist partner.de steuerberaterkammer.example
+havora-chat federation deny partner.de --yes
+havora-chat federation off --yes
+.fi
+.SH SIEHE AUCH
+.BR havora (8),
+README von havora-chat, ADR 0008

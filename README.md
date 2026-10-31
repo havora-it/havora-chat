@@ -26,6 +26,7 @@ Stand 0.1.0:
 | Firewall: UDP 7882, TCP 7881 öffentlich | `/etc/havora/firewall.d/50-chat.nft` |
 | Quadlets | `/etc/containers/systemd/users/<UID>/havora-chat-{synapse,mas,element-web,livekit,lk-jwt}.container` |
 | Dienste in `havora status`: „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“, „Chat-Föderation“ | `module/bin/status` |
+| Befehl `havora-chat` (Föderation schalten) | `/usr/sbin/havora-chat`, man `havora-chat(8)` |
 
 ## Aufbau
 
@@ -78,6 +79,14 @@ smtp: {...}                      # gemeinsames Relay: Benachrichtigungen über u
 ```
 
 - **Föderation `off`:** Synapse bietet die Server-zu-Server-API nicht an (nur `openid`), `federation_domain_whitelist: []`, und havora-proxy weist `/_matrix/federation/*` und `/_matrix/key/*` mit 403 ab (außer `openid/userinfo`). **`allowlist`:** nur mit den genannten Servern. **`open`:** offen, mit `limit_remote_rooms`; mehr Speicher (Grenzen steigen) und Platz, Inhalte fremder Server landen auf dem Server (Hinweis in validate). Schlüssel fremder Server holt Synapse immer direkt (`trusted_key_servers: []`, nicht matrix.org).
+- **Schalten ohne Handarbeit** (`havora-chat`, man `havora-chat(8)`): ändert `chat.federation` in der Antwortdatei (einzige Quelle, kein Sonderzustand), prüft mit `havora validate` (sonst bleibt die alte Fassung) und wendet mit `havora apply` an (Rückfrage, `--yes`, `--no-apply`). Bei `off` liefert havora-proxy auch `/.well-known/matrix/server` nur an den Server selbst (lk-jwt-service), von außen 404. Die Firewall ändert sich nicht: Die Föderation läuft über 443.
+
+  ```
+  havora-chat federation status                       # Modus, Allowlist, von außen erreichbar?
+  havora-chat federation off|open [--yes]
+  havora-chat federation allowlist partner.de [--yes] # Modus allowlist, Server dazu
+  havora-chat federation allow|deny partner.de [--yes]
+  ```
 - **Website woanders** (`website.mode: external`): Die fremde Website muss unter `https://<domain>/.well-known/matrix/` ausliefern (validate warnt):
   - `server`: `{"m.server": "matrix.<domain>:443"}`
   - `client`: `{"m.homeserver": {"base_url": "https://matrix.<domain>"}, "org.matrix.msc4143.rtc_foci": [{"type": "livekit", "livekit_service_url": "https://call.<domain>/livekit/jwt"}]}`

@@ -16,5 +16,9 @@ havora-chat (0.1.0) unstable; urgency=medium
     Signalisierung und alle anderen Dienste nur auf 127.0.0.1.
   * havora status: Chat, Chat-Anmeldung, Chat im Browser, Anrufe,
     Chat-Föderation.
+  * havora-chat federation status|off|open|allowlist|allow|deny: Föderation
+    schalten über chat.federation in der Antwortdatei, Prüfung und havora
+    apply (Rückfrage bzw. --yes); bei off auch .well-known/matrix/server
+    nur für den Server selbst. Manpage havora-chat(8).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 15:00:00 +0100

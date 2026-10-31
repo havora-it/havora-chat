@@ -33,4 +33,7 @@ for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.containe
 	test -f "/usr/share/havora/modules/chat/$f"
 done
 test -x /usr/share/havora/modules/chat/bin/status
+test -x /usr/sbin/havora-chat
+test -f /usr/share/man/man8/havora-chat.8.gz
+havora-chat --help >/dev/null
 echo "Installationstest OK"

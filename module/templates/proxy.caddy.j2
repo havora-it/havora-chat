@@ -27,7 +27,13 @@
 	error @chat_admin "nur intern erreichbar" 403
 {%- if fed == 'off' %}
 	# Föderation aus (chat.federation.mode off): Server-zu-Server-API zu,
-	# bis auf openid/userinfo (Prüfung der Nutzer für Anrufe)
+	# bis auf openid/userinfo (Prüfung der Nutzer für Anrufe); die
+	# Server-Erkennung nur für den Server selbst (lk-jwt-service)
+	@chat_wk_server_extern {
+		path /.well-known/matrix/server
+		not remote_ip {{ internal | join(" ") }}
+	}
+	error @chat_wk_server_extern "Föderation ist aus" 404
 	@chat_federation {
 		path /_matrix/federation/* /_matrix/key/*
 		not path /_matrix/federation/v1/openid/userinfo
