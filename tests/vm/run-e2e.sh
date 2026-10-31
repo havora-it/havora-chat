@@ -201,7 +201,7 @@ check "havora-chat bot list: 1 Token" sut "havora-chat bot list e2e-bot | tee /d
 check "Kein Bot-Token für Nutzer (e2e-anna)" sut "! havora-chat bot token e2e-anna 2>&1 | tee /dev/stderr | grep -q '^Token:'"
 
 echo "== Lebenszyklus: deaktivieren, aktivieren, Gruppe verlassen"
-check "e2e-bert: Token gültig" ext whoami e2e-bert ok
+check "e2e-bert: frisch angemeldet, Token gültig" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-bert && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py whoami e2e-bert ok'"
 check "AD-Konto e2e-bert deaktiviert: Abgleich sperrt, beendet Sitzungen" sh -c "ssh $ssh_opts root@$ip 'samba-tool user disable e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @e2e-bert: AD-Konto deaktiviert'\" && ssh $ssh_opts root@$ip 'grep Sitzung /tmp/sync.log'"
 check "@e2e-bert in MAS gesperrt (lock, nicht deaktiviert)" cc locked e2e-bert t
 check "e2e-bert: Token ungültig" ext whoami e2e-bert invalid

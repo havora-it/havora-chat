@@ -159,6 +159,21 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - nmap von außen (IPv4 und IPv6, alle TCP-Ports): offen nur 80, 443, 7881. Keine CrowdSec-Sperre für den Nutzer.
 - Neustart: Entsperren über Tang, alle Container healthy, Status grün, `apply -n` leer, Anmeldung, Chat und Anruf-Token wieder.
 
+**VM-Test 0.2.0** (VM 9291, 2026-10-31, Lauf 4) ✅ 108 Prüfungen, 1 Fehler im Testablauf (Token von e2e-bert vor der Vorprüfung abgelaufen, MAS-Tokens gelten 5 min; danach korrigiert, in Lauf 3 bestanden). Geprüft:
+- Nicht-Mitglied abgewiesen (access_denied), auch e2e-bert vor der Aufnahme; MAS leer.
+- Mitglied direkt bzw. verschachtelt über e2e-team: Konto über die Vorlage von MAS, Subject `name:whenCreated`.
+- Konto vorab angelegt, SSO landet darin.
+- Raum aus `havora-room-projekt`: anlegen, hinzufügen, entfernen, wieder hinzufügen.
+- Bot-Token: Anmeldung, Nachricht; deaktiviert, dann ungültig.
+- Deaktivieren bzw. Gruppe verlassen: gesperrt, Sitzungen weg, Token ungültig. Aktivieren: entsperrt, SSO.
+- Löschen und gleichnamig neu anlegen:
+  - altes Konto bleibt gesperrt, kein neues Konto;
+  - WARN in `havora status`;
+  - Anmeldung scheitert an MAS;
+  - der zweite Faktor des alten Kontos ist zurückgesetzt (havora-identity mfa-guard).
+- pgvector (Test-Modul vectortest).
+- Föderation, Element Call, nmap, Neustart: Status grün, Abgleich und Raum weiter vorhanden.
+
 **Speicher** (MemoryCurrent der Units; Server gesamt inkl. ARC):
 
 | Zeitpunkt | Synapse | MAS | Element Web | LiveKit | lk-jwt | PostgreSQL | Server belegt | ARC |
