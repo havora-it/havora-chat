@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pwd
 import subprocess
 import urllib.parse
 from pathlib import Path
@@ -50,6 +51,9 @@ class FakeAD:
         for g in groups:
             self.groups.setdefault(g, {"members": set(), "description": "", "guid": f"g-{g}"})["members"].add(name.lower())
 
+    def add_member(self, group, name):
+        self.groups[group]["members"].add(name.lower())
+
     def delete(self, name):
         del self.accounts_[name.lower()]
         for g in self.groups.values():
@@ -82,6 +86,7 @@ class FakeServer:
 
     def __init__(self):
         self.users, self.links, self.sessions, self.emails = {}, {}, {}, []
+        self.profiles = {}   # mxid → Anzeigename in Synapse
         self.rooms = {}   # room_id → {"state": {(type, key): content}, "members": {mxid: (membership, sender)}}
         self.tokens = {}  # Token → user_id (persönliche Sitzungen)
         self.n = 0
@@ -142,6 +147,7 @@ class FakeServer:
                 return 409, {"errors": [{"title": "exists"}]}
             uid = self.add_user(body["username"])
             self.users[uid]["displayname"] = body.get("displayname")
+            self.profiles[f"@{body['username']}:muster.de"] = body.get("displayname")
             return 201, {"data": {"id": uid, "attributes": self.users[uid]}}
         if parts[0] == "users" and len(parts) == 3:
             uid, action = parts[1], parts[2]
@@ -171,13 +177,23 @@ class FakeServer:
         if path == "/user-emails" and method == "POST":
             self.emails.append((body["user_id"], body["email"]))
             return 201, {"data": {"id": "e", "attributes": body}}
+        if path == "/user-emails" and method == "GET":
+            return self.listing([(f"e{i}", {"user_id": u, "email": e}) for i, (u, e) in enumerate(self.emails)
+                                 if u == query["filter[user]"]])
+        if parts[0] == "user-emails" and method == "DELETE":
+            del self.emails[int(parts[1][1:])]
+            return 204, None
         if path == "/personal-sessions" and method == "POST":
             sid = self.add_session(body["actor_user_id"], "personal-sessions")
             token = f"mat_{sid}"
             self.tokens[token] = body["actor_user_id"]
+            expires = None
+            if body.get("expires_in"):
+                expires = (datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc)
+                           + datetime.timedelta(seconds=body["expires_in"])).isoformat()
             self.sessions[sid].update(scope=body["scope"], human_name=body["human_name"],
-                                      expires_in=body.get("expires_in"), token=token)
-            return 201, {"data": {"id": sid, "attributes": {"access_token": token, "expires_at": None}}}
+                                      expires_in=body.get("expires_in"), token=token, expires_at=expires)
+            return 201, {"data": {"id": sid, "attributes": {"access_token": token, "expires_at": expires}}}
         if parts[0] in ("compat-sessions", "oauth2-sessions", "user-sessions", "personal-sessions"):
             if method == "GET":
                 key = "filter[actor_user]" if parts[0] == "personal-sessions" else "filter[user]"
@@ -207,6 +223,17 @@ class FakeServer:
         parts = path.split("/")
         if path.endswith("/override_ratelimit"):
             return 200, {}
+        if path.startswith("/_matrix/client/v3/profile/"):
+            mxid = parts[5]
+            if method == "PUT":
+                assert self.users[self.tokens[token]]["admin"], "nur das Systemkonto (Admin)"
+                self.profiles[mxid] = body["displayname"]
+                return 200, {}
+            if mxid not in self.profiles:
+                return 404, {"errcode": "M_NOT_FOUND"}
+            return 200, {"displayname": self.profiles[mxid]}
+        if path.startswith("/_synapse/admin/v2/users/"):
+            return (200, {}) if parts[-1] in self.profiles else (404, {"errcode": "M_NOT_FOUND"})
         if path.startswith("/_synapse/admin/v1/join/"):
             room = self.rooms[parts[-1]]
             room["members"][body["user_id"]] = ("join", body["user_id"])
@@ -253,8 +280,9 @@ def test_creates_groups_and_accounts_only_for_members(world):
     directory.add("notify", groups=["havora-chat-bots"])
     result = run()
     assert result["ok"] and "havora-chat-users" in directory.groups and "havora-chat-bots" in directory.groups
+    # havora-system: Systemkonto (Profile, Räume), kein AD-Konto
     names = sorted(u["username"] for u in server.users.values())
-    assert names == ["anna", "notify"], "kein Konto für Nicht-Mitglieder"
+    assert names == ["anna", "havora-system", "notify"], "kein Konto für Nicht-Mitglieder"
     # Bindung an das AD-Konto: Nutzername klein und whenCreated
     subjects = {server.users[link["user_id"]]["username"]: link["subject"] for link in server.links.values()}
     assert subjects["anna"] == f"anna:{directory.accounts()['anna']['created']}"
@@ -262,7 +290,8 @@ def test_creates_groups_and_accounts_only_for_members(world):
     assert result["users"] == 1 and result["bots"] == 1 and sorted(result["created"]) == ["anna", "notify"]
     # Zweiter Lauf: nichts mehr zu tun
     again = run()
-    assert again["created"] == [] and again["locked"] == [] and len(server.users) == 2
+    assert again["created"] == [] and again["locked"] == [] and len(server.users) == 3
+    assert again["profiles"] == [] and server.tokens == {}, "nichts geändert, Token des Systemkontos widerrufen"
 
 
 def test_disabled_account_locked_sessions_ended_then_unlocked(world):
@@ -429,7 +458,7 @@ def test_rooms_disabled(world):
     conf = dict(CONF, rooms={"enabled": False})
     mas = ad.Mas(conf, transport=server)
     ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))
-    assert server.rooms == {} and "havora-system" not in [u["username"] for u in server.users.values()]
+    assert server.rooms == {}
 
 
 # --- Bots ----------------------------------------------------------------------------
@@ -459,6 +488,202 @@ def test_bot_token_list_revoke(world):
         ad.bot_token(CONF, "notify", directory=directory, mas=mas)
     run()
     assert token2 not in server.tokens
+
+
+def test_bot_token_default_365_days_and_unlimited(world):
+    directory, server, run = world
+    directory.add("notify", groups=["havora-chat-bots"])
+    mas = ad.Mas(CONF, transport=server)
+    token = ad.bot_token(CONF, "notify", directory=directory, mas=mas)[2]
+    assert next(s for s in server.sessions.values() if s.get("token") == token)["expires_in"] == 365 * 86400
+    token = ad.bot_token(CONF, "notify", days=0, directory=directory, mas=mas)[2]
+    assert next(s for s in server.sessions.values() if s.get("token") == token)["expires_in"] is None
+
+
+# --- Anzeigename und Mail, Nutzer aus der Antwortdatei ---------------------------------
+
+def test_display_name_and_mail_follow_ad(world):
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users"], mail="anna@muster.de")
+    run()
+    uid = server.uid("anna")
+    assert server.profiles["@anna:muster.de"] == "Anna"
+    puts = [c for c in server.calls if c[0] == "PUT" and "/profile/" in c[1]]
+    assert puts == [], "nur ändern, wenn abweichend"
+    directory.accounts_["anna"].update(display="Anna Schmidt", mail="anna.schmidt@muster.de")
+    result = run()
+    assert server.profiles["@anna:muster.de"] == "Anna Schmidt"
+    assert server.emails == [(uid, "anna.schmidt@muster.de")]
+    assert result["profiles"] == ["anna"]
+    assert run()["profiles"] == []
+    # Mail im AD entfernt: auch in MAS weg
+    directory.accounts_["anna"]["mail"] = ""
+    assert run()["profiles"] == ["anna"] and server.emails == []
+
+
+def test_profile_of_locked_account_untouched(world):
+    directory, server, run = world
+    directory.add("bert", groups=["havora-chat-users"])
+    run()
+    directory.accounts_["bert"].update(disabled=True, display="Bert Neu")
+    run()
+    assert server.profiles["@bert:muster.de"] == "Bert"
+
+
+def test_answer_users_added_once_never_again(world):
+    directory, server, run = world
+    conf = dict(CONF, answer_users=["anna.muster", "ben.beispiel"])
+    directory.add("anna.muster")
+    directory.add("carl")
+
+    def sync():
+        mas = ad.Mas(conf, transport=server)
+        return ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))
+    result = sync()
+    assert result["answer_users_added"] == ["anna.muster"]
+    assert directory.groups["havora-chat-users"]["members"] == {"anna.muster"}
+    assert "anna.muster" in result["created"], "gleich im selben Lauf ein Konto"
+    # Admin nimmt anna heraus: bleibt draußen (gesperrt), wird nicht wieder aufgenommen
+    directory.groups["havora-chat-users"]["members"].discard("anna.muster")
+    result = sync()
+    assert result["answer_users_added"] == [] and result["locked"] == ["anna.muster"]
+    # ben kommt später ins AD: dann aufgenommen
+    directory.add("ben.beispiel")
+    assert sync()["answer_users_added"] == ["ben.beispiel"]
+    # Schon Mitglied (z. B. verschachtelt): nur vermerkt, nichts geändert
+    state = json.loads(ad.STATE.read_text())
+    assert len(state["answer_users_added"]) == 2
+
+
+def test_answer_users_dry_run_records_nothing(world):
+    directory, server, run = world
+    conf = dict(CONF, answer_users=["anna"])
+    directory.add("anna")
+    directory.groups["havora-chat-users"] = {"members": set(), "description": "", "guid": "g"}
+    result = ad.sync(conf, directory, ad.Mas(conf, transport=server), dry_run=True)
+    assert result["answer_users_added"] == ["anna"] and directory.groups["havora-chat-users"]["members"] == set()
+
+
+def test_bot_prefix_reserved(world):
+    directory, server, run = world
+    directory.add("havora-bot-cloud", groups=["havora-chat-users"])
+    result = run()
+    assert "havora-bot-cloud" in result["skipped"]
+    assert "havora-bot-cloud" not in [u["username"] for u in server.users.values()]
+
+
+# --- Bots der Module ------------------------------------------------------------------
+
+def module_bot(tmp_path, module="cloud", restart=()):
+    home = tmp_path / "srv" / module
+    home.mkdir(parents=True, exist_ok=True)
+    return {"module": module, "localpart": f"havora-bot-{module}", "user_id": f"@havora-bot-{module}:muster.de",
+            "display_name": "Dateiablage", "owner": pwd.getpwuid(os.getuid()).pw_name,
+            "directory": str(home / "chat-bot"), "file": str(home / "chat-bot" / "token.json"),
+            "restart": list(restart), "homeserver": "https://matrix.muster.de"}
+
+
+@pytest.fixture
+def bots(world, tmp_path, monkeypatch):
+    directory, server, _ = world
+    bot = module_bot(tmp_path, restart=["havora-cloud-app.service"])
+    conf = dict(CONF, module_bots=[bot])
+    restarted = []
+
+    def sync(at="2026-11-01T00:00:00+00:00", c=None):
+        monkeypatch.setenv("HAVORA_CHAT_SYNC_NOW", at)
+        c = c or conf
+        mas = ad.Mas(c, transport=server)
+        runner_restart = restarted.append
+        original = ad.Sync.__init__
+
+        def init(self, *a, **kw):
+            original(self, *a, **kw)
+            self.restart = runner_restart
+        monkeypatch.setattr(ad.Sync, "__init__", init)
+        return ad.sync(c, directory, mas, lambda t: ad.Synapse(c, t, transport=server))
+    return server, bot, conf, sync, restarted
+
+
+def token_file(bot):
+    return json.loads(Path(bot["file"]).read_text())
+
+
+def test_module_bot_account_token_and_renewal(bots):
+    server, bot, conf, sync, restarted = bots
+    result = sync()
+    assert result["ok"] and result["module_bots"]["cloud"]["renewed"]
+    uid = server.uid("havora-bot-cloud")
+    assert server.users[uid]["admin"] is False and server.profiles["@havora-bot-cloud:muster.de"] == "Dateiablage"
+    assert not any(link["user_id"] == uid for link in server.links.values()), "kein AD-Konto, keine Verknüpfung"
+    data = token_file(bot)
+    assert data["user_id"] == "@havora-bot-cloud:muster.de" and data["homeserver"] == "https://matrix.muster.de"
+    assert server.tokens[data["access_token"]] == uid
+    session = next(s for s in server.sessions.values() if s.get("token") == data["access_token"])
+    assert session["expires_in"] == 90 * 86400 and data["device_id"] in session["scope"]
+    assert os.stat(bot["file"]).st_mode & 0o777 == 0o600 and os.stat(bot["directory"]).st_mode & 0o777 == 0o700
+    assert restarted == [bot]
+    # 59 Tage später: nichts zu tun
+    assert not sync("2026-12-30T00:00:00+00:00")["module_bots"]["cloud"]["renewed"]
+    assert token_file(bot) == data and len(restarted) == 1
+    # 61 Tage: neues Token, Gerät neu, das vorige gilt weiter
+    result = sync("2027-01-01T00:00:00+00:00")
+    new = token_file(bot)
+    assert result["module_bots"]["cloud"]["renewed"] and new["access_token"] != data["access_token"]
+    assert new["device_id"] != data["device_id"] and len(restarted) == 2
+    assert data["access_token"] in server.tokens, "voriges Token bis zum Ablauf gültig"
+    # Nächste Erneuerung: das vorvorige wird widerrufen
+    sync("2027-03-05T00:00:00+00:00")
+    assert data["access_token"] not in server.tokens and new["access_token"] in server.tokens
+    assert len(server.active_sessions(uid)) == 2
+
+
+def test_module_bot_token_file_lost_and_module_removed(bots):
+    server, bot, conf, sync, restarted = bots
+    sync()
+    old = token_file(bot)
+    Path(bot["file"]).unlink()
+    sync()
+    new = token_file(bot)
+    assert old["access_token"] not in server.tokens and new["access_token"] in server.tokens
+    # Symlink statt Datei: wird ersetzt, nicht verfolgt
+    target = Path(bot["directory"]).parent / "fremd"
+    target.write_text("bleibt")
+    Path(bot["file"]).unlink()
+    Path(bot["file"]).symlink_to(target)
+    sync()
+    assert target.read_text() == "bleibt" and not Path(bot["file"]).is_symlink()
+    # Modul abgeschaltet: Konto gesperrt, Tokens widerrufen
+    uid = server.uid("havora-bot-cloud")
+    result = sync(c=dict(conf, module_bots=[]))
+    assert server.users[uid]["locked_at"] and server.active_sessions(uid) == []
+    assert result["module_bots"] == {}
+    # wieder an: entsperrt, neues Token
+    result = sync()
+    assert server.users[uid]["locked_at"] is None and result["module_bots"]["cloud"]["renewed"]
+    assert token_file(bot)["access_token"] in server.tokens
+
+
+def test_module_bot_missing_home_is_error_not_abort(bots, tmp_path):
+    server, bot, conf, sync, restarted = bots
+    broken = module_bot(tmp_path / "x", module="mail")
+    Path(broken["directory"]).parent.rmdir()
+    result = sync(c=dict(conf, module_bots=[bot, broken]))
+    assert result["ok"] and result["module_bots"]["cloud"]["renewed"]
+    assert any(e.startswith("mail:") for e in result["bot_errors"])
+
+
+def test_token_overview(bots, world):
+    server, bot, conf, sync, restarted = bots
+    directory = world[0]
+    directory.add("notify", groups=["havora-chat-bots"])
+    sync()
+    mas = ad.Mas(conf, transport=server)
+    ad.bot_token(conf, "notify", days=20, label="Kamera", directory=directory, mas=mas)
+    result = sync()
+    tokens = {t["bot"]: t for t in result["tokens"]}
+    assert tokens["notify"]["label"] == "Bot notify: Kamera" and tokens["notify"]["expires_at"]
+    assert tokens["havora-bot-cloud"]["module"] == "cloud"
 
 
 # --- AD-Hilfen und Status ------------------------------------------------------------
@@ -495,7 +720,7 @@ def test_directory_uses_in_chain_and_parses_accounts():
     assert calls[-1][3] == "(&(sAMAccountType=805306368)(memberOf:1.2.840.113556.1.4.1941:=CN=Gruppe \\28alt\\29,CN=Users))"
 
 
-def status(tmp_path, last=None, conf_age=0, last_ok=None):
+def status(tmp_path, last=None, conf_age=0, last_ok=None, name="Chat-Abgleich"):
     conf = tmp_path / "chat-sync.json"
     conf.write_text("{}")
     os.utime(conf, (conf.stat().st_mtime - conf_age,) * 2)
@@ -506,7 +731,7 @@ def status(tmp_path, last=None, conf_age=0, last_ok=None):
                HAVORA_CHAT_PROXY_PORT="1", HAVORA_CHAT_PROXY_TLS="0")
     (tmp_path / "status.env").write_text("MATRIX_HOST=m\nACCOUNT_HOST=a\nCHAT_HOST=c\nCALL_HOST=k\nSERVER_NAME=s\n")
     out = subprocess.run([str(ROOT / "module/bin/status")], capture_output=True, text=True, env=env).stdout
-    return next(line for line in out.splitlines() if '"Chat-Abgleich"' in line)
+    return next(line for line in out.splitlines() if f'"{name}"' in line)
 
 
 def test_status_sync(tmp_path):
@@ -526,3 +751,24 @@ def test_status_sync(tmp_path):
     # Einzelner Fehlschlag nach einem erfolgreichen Lauf: nur WARN
     assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=now).startswith("1 ")
     assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=old).startswith("2 ")
+
+
+def test_status_bot_tokens(tmp_path):
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def at(days):
+        return (now + datetime.timedelta(days=days)).isoformat()
+    good = {"ok": True, "time": now.isoformat(timespec="seconds"), "conflicts": []}
+    line = status(tmp_path, dict(good), name="Chat-Bot-Tokens")
+    assert line.startswith("0 ") and "noch keine Übersicht" in line
+    tokens = [{"bot": "notify", "label": "Bot notify: Kamera", "expires_at": at(200)},
+              {"bot": "alarm", "label": "x", "expires_at": None},
+              {"bot": "havora-bot-cloud", "label": "Modul cloud", "expires_at": at(80), "module": "cloud"}]
+    line = status(tmp_path, dict(good, tokens=tokens), name="Chat-Bot-Tokens")
+    assert line.startswith("0 ") and "3 Bot-Tokens, davon 1 unbegrenzt" in line
+    tokens[0]["expires_at"] = at(20)
+    line = status(tmp_path, dict(good, tokens=tokens), name="Chat-Bot-Tokens")
+    assert line.startswith("1 ") and ("Kamera) in 19 Tagen" in line or "Kamera) in 20 Tagen" in line)
+    line = status(tmp_path, dict(good, tokens=tokens[1:], bot_errors=["mail: /srv/hv/mail fehlt"]),
+                  name="Chat-Bot-Tokens")
+    assert line.startswith("1 ") and "mail: /srv/hv/mail fehlt" in line

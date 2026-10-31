@@ -29,6 +29,7 @@ CONFIG = {
     "access": {"wireguard": {"address": "10.77.0.1/24"}, "internal_networks": ["192.168.10.0/24"]},
     "identity": {"realm": "ad.muster.de", "authelia": {}},
     "proxy": {},
+    "users": [{"username": "anna.muster", "admin": True}, {"username": "ben.beispiel"}],
     "smtp": {"host": "smtp.example.net", "encryption": "starttls", "username": "u", "password": "secret:smtp_password",
              "sender": "Havora <noreply@muster.de>"},
     "chat": {"federation": {"mode": "off", "allowlist": [], "limit_remote_rooms": 1.0},
@@ -83,6 +84,12 @@ def smtp_helper(config, module):
     return smtp
 
 
+# Wie chat_bots von havora-core 0.14.0 (module.yaml: chat_bot)
+CHAT_BOTS = [{"module": "cloud", "localpart": "havora-bot-cloud", "user_id": "@havora-bot-cloud:muster.de",
+              "display_name": "Dateiablage", "owner": "hv-cloud", "directory": "/srv/hv/cloud/chat-bot",
+              "file": "/srv/hv/cloud/chat-bot/token.json", "restart": [], "homeserver": "https://matrix.muster.de"}]
+
+
 def env(directory, config):
     def hostname(name):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
@@ -100,7 +107,7 @@ def env(directory, config):
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
     e.globals.update(config=config, facts={}, module=META, home="/srv/hv/chat", hostname=hostname,
                      secret=lambda n: FAKE.get(n, f"geheim-{n}"),
-                     oidc_clients=clients, ldap_accounts=[], databases=[], smtp=smtp_helper(config, "chat"), smtp_local=lambda: "mail" in config,
+                     oidc_clients=clients, ldap_accounts=[], databases=[], chat_bots=CHAT_BOTS, smtp=smtp_helper(config, "chat"), smtp_local=lambda: "mail" in config,
                      database=database)
     return e
 
@@ -201,13 +208,16 @@ def test_mas_admin_api_and_client():
     assert client["client_id"] == "01K8HAVRA0CHAT0SYNC0000000" and client["client_auth_method"] == "client_secret_basic"
     assert client["client_secret"] == "geheim-mas_admin_client"
     assert mas["policy"]["data"]["admin_clients"] == ["01K8HAVRA0CHAT0SYNC0000000"]
-    assert mas["policy"]["data"]["registration"]["banned_usernames"]["literals"] == ["havora-system"]
+    banned = mas["policy"]["data"]["registration"]["banned_usernames"]
+    assert banned == {"literals": ["havora-system"], "prefixes": ["havora-bot-"]}
     sync = json.loads(render("ad-sync.json.j2"))
     assert sync["client_id"] == client["client_id"] and sync["client_secret"] == "geheim-mas_admin_client"
     assert sync["provider_id"] == ULID and sync["base_dn"] == "DC=ad,DC=muster,DC=de"
     assert sync["user_groups"] == ["havora-chat-users", "Geschäftsführung"]
     assert sync["mas_admin"] == "http://127.0.0.1:8087" and sync["matrix_url"] == "https://matrix.muster.de"
     assert sync["rooms"]["group_prefix"] == "havora-room-"
+    assert sync["answer_users"] == ["anna.muster", "ben.beispiel"]
+    assert sync["module_bots"] == CHAT_BOTS
 
 
 def test_mas_no_passwords_db_and_secrets():
@@ -454,4 +464,5 @@ def test_status_services_down(tmp_path):
                          env=dict(os.environ, HAVORA_HOME=str(tmp_path), HAVORA_CHAT_PROXY_PORT="1",
                                   HAVORA_CHAT_PROXY_TLS="0")).stdout
     names = re.findall(r'^\d "([^"]+)"', out, re.MULTILINE)
-    assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation", "Chat-Abgleich"]
+    assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation", "Chat-Abgleich",
+                     "Chat-Bot-Tokens"]

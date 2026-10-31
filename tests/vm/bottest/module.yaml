@@ -1,0 +1,12 @@
+# Nur Test (E2E): optionales Modul, das einen Chat-Bot anfordert
+# (module.yaml: chat_bot, havora-core >= 0.14.0). havora-chat legt das Konto
+# @havora-bot-bottest an und das Token nach /srv/hv/bottest/chat-bot/.
+# Liegt im Test unter /usr/share/havora/modules/bottest/.
+name: bottest
+package: havora-bottest
+tier: optional
+user: hv-bottest
+datasets:
+  - name: bottest
+chat_bot:
+  display_name: E2E Benachrichtigung

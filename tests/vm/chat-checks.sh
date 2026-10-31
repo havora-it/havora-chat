@@ -31,11 +31,33 @@ expect() {
 
 case $1 in
 mas-users)
-	expect "$2" "$(sql mas 'select count(*) from users')" "Nutzer in MAS"
+	# ohne Systemkonto und Bots der Module (havora-*)
+	expect "$2" "$(sql mas "select count(*) from users where username not like 'havora-%'")" "Nutzer in MAS"
 	;;
 mas-accounts)
-	# Nutzer, Verknüpfungen, Passwörter
-	expect "$2" "$(sql mas 'select count(*) from users; select count(*) from upstream_oauth_links; select count(*) from user_passwords' | xargs)" "Nutzer, Verknüpfungen, Passwörter"
+	# Nutzer (ohne havora-*), Verknüpfungen, Passwörter
+	expect "$2" "$(sql mas "select count(*) from users where username not like 'havora-%'; select count(*) from upstream_oauth_links; select count(*) from user_passwords" | xargs)" "Nutzer, Verknüpfungen, Passwörter"
+	;;
+profile)
+	# profile <localpart> <anzeigename> [mail]: Profil in Synapse, Mail in MAS
+	# und als Threepid in Synapse (MAS gibt sie weiter, evtl. verzögert)
+	for _ in $(seq 20); do
+		ist=$(sql synapse "select displayname from profiles where full_user_id = '@$2:$domain'")
+		mail=$(sql mas "select string_agg(e.email, ',') from user_emails e join users u on u.user_id = e.user_id where u.username = '$2'")
+		tp=$(sql synapse "select string_agg(address, ',') from user_threepids where user_id = '@$2:$domain' and medium = 'email'")
+		[ "$ist" = "$3" ] && { [ -z "${4:-}" ] || { [ "$mail" = "$4" ] && [ "$tp" = "$4" ]; }; } && break
+		sleep 3
+	done
+	expect "$3" "$ist" "Anzeigename von @$2 in Synapse" || exit 1
+	if [ -n "${4:-}" ]; then
+		expect "$4" "$mail" "Mail von @$2 in MAS" && expect "$4" "$tp" "Threepid von @$2 in Synapse"
+	fi
+	;;
+sync-not)
+	# sync-not <muster>: Abgleich ohne Fehler, muster nicht im Protokoll
+	sync_log || exit 1
+	if grep -qF -- "$2" /tmp/sync.log; then echo "unerwartet im Protokoll: $2"; exit 1; fi
+	echo "OK Abgleich ohne: $2"
 	;;
 subjects)
 	sql mas 'select subject from upstream_oauth_links order by subject'

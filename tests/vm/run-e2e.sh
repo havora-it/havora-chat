@@ -121,6 +121,7 @@ else
 	check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
 	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
 	check "Test-Modul vectortest (Datenbank mit pgvector)" sut "install -D -m 0644 /root/e2e/vectortest/module.yaml /usr/share/havora/modules/vectortest/module.yaml"
+	check "Test-Modul bottest (Chat-Bot)" sut "install -D -m 0644 /root/e2e/bottest/module.yaml /usr/share/havora/modules/bottest/module.yaml"
 fi
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
@@ -180,6 +181,13 @@ check "Konten in MAS nur aus dem AD: 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 
 check "Verknüpfung an das AD-Konto gebunden: Subject Name:whenCreated" cc subjects
 check "Abgleich: nichts zu tun" cc sync "'neu 0, gesperrt 0, entsperrt 0, Konflikte 0'"
 
+echo "== Anzeigename und Mail aus dem AD"
+check "AD: e2e-anna heißt jetzt „Anna Schmidt“, neue Mail" sut "samba-tool user rename e2e-anna --display-name='Anna Schmidt' --mail-address=anna.schmidt@$domain"
+check "Abgleich zieht Anzeigename und Mail nach" cc sync "'@e2e-anna: Anzeigename'"
+check "Synapse-Profil, Mail in MAS und Threepid in Synapse wie im AD" cc profile e2e-anna "'Anna Schmidt'" anna.schmidt@$domain
+check "Matrix zeigt den neuen Namen (Client-API, extern, frisch angemeldet)" sh -c "ssh $ssh_opts root@$ip \"cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-anna && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py profile e2e-anna 'Anna Schmidt'\""
+check "Nächster Abgleich ändert nichts" cc sync-not "'@e2e-anna: '"
+
 echo "== Konten vorab, Räume aus AD-Gruppen"
 check "e2e-carl in havora-chat-users, noch nie angemeldet" loc aduser e2e-carl havora-chat-users
 check "Abgleich legt @e2e-carl vorab an" cc sync "'Konto @e2e-carl für AD-Konto e2e-carl vorab angelegt'"
@@ -199,6 +207,19 @@ check "havora-chat bot token e2e-bot" sut "havora-chat bot token e2e-bot --label
 check "Bot meldet sich mit dem Token an, legt Raum an, sendet (extern)" ext bot /root/bot-token
 check "havora-chat bot list: 1 Token" sut "havora-chat bot list e2e-bot | tee /dev/stderr | grep -q '1 aktive'"
 check "Kein Bot-Token für Nutzer (e2e-anna)" sut "! havora-chat bot token e2e-anna 2>&1 | tee /dev/stderr | grep -q '^Token:'"
+check "Hand-Token: Standard 365 Tage" sut "havora-chat bot list e2e-bot | tee /dev/stderr | grep -q \"gültig bis \$(date -u -d '+365 days' +%Y-%m-%d)\""
+check "Hand-Token --days 0: unbegrenzt" sut "havora-chat bot token e2e-bot --days 0 --label Dauer | grep -q '^Gültig bis:   unbegrenzt' && havora-chat bot list e2e-bot | grep -q 'gültig bis unbegrenzt'"
+check "Hand-Token --days 20: Status WARN Chat-Bot-Tokens" sut "havora-chat bot token e2e-bot --days 20 --label Kurz >/dev/null && havora-chat sync >/dev/null && /usr/lib/check_mk_agent/local/havora | grep 'Chat-Bot-Tokens' | tee /dev/stderr | grep -Eq '^1 .*e2e-bot \(Bot e2e-bot: Kurz\) in (19|20) Tagen'"
+check "Tokens widerrufen, neues Standard-Token: Status OK" sut "havora-chat bot revoke e2e-bot >/dev/null && havora-chat bot token e2e-bot --label E2E >/tmp/bot.txt && sed -n 's/^Token: *//p' /tmp/bot.txt >/root/bot-token && havora-chat sync >/dev/null && /usr/lib/check_mk_agent/local/havora | grep 'Chat-Bot-Tokens' | tee /dev/stderr | grep -q '^0 '"
+
+echo "== Bots der Module (bottest: chat_bot in module.yaml)"
+check "Token beim Dienstnutzer: Datei 0600, Verzeichnis 0700, hv-bottest" sut "test -f /srv/hv/bottest/chat-bot/token.json || havora-chat sync >/dev/null; stat -c '%U %a' /srv/hv/bottest/chat-bot/token.json | grep -qx 'hv-bottest 600' && stat -c '%U %a' /srv/hv/bottest/chat-bot | grep -qx 'hv-bottest 700' && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"user_id\"] == \"@havora-bot-bottest:$domain\", d' /srv/hv/bottest/chat-bot/token.json && cp /srv/hv/bottest/chat-bot/token.json /root/modbot-1.json"
+check "Modul-Bot meldet sich mit dem Token an und sendet (extern)" ext bot /root/modbot-1.json
+check "Anzeigename des Modul-Bots, kein AD-Konto" sh -c "ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh profile havora-bot-bottest 'E2E Benachrichtigung'\" && ssh $ssh_opts root@$ip '! samba-tool user show havora-bot-bottest >/dev/null 2>&1'"
+check "Abgleich: Token jung, keine Erneuerung" cc sync-not "'neues Token'"
+check "Erneuerung nach 61 Tagen (simulierte Zeit): neue Datei" sut "HAVORA_CHAT_SYNC_NOW=\$(date -u -d '+61 days' +%Y-%m-%dT%H:%M:%S+00:00) /usr/share/havora/modules/chat/bin/ad-sync sync >/tmp/renew.log 2>&1; cat /tmp/renew.log; grep -q 'Bot des Moduls bottest: neues Token (Token älter als 60 Tage)' /tmp/renew.log && ! cmp -s /srv/hv/bottest/chat-bot/token.json /root/modbot-1.json && cp /srv/hv/bottest/chat-bot/token.json /root/modbot-2.json && stat -c '%U %a' /root/modbot-2.json"
+check "Neues Token gilt, das vorige bis zu seinem Ablauf auch (extern)" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py bot /root/modbot-2.json && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py bot /root/modbot-1.json'"
+check "Status Chat-Bot-Tokens OK" sut "/usr/lib/check_mk_agent/local/havora | grep 'Chat-Bot-Tokens' | tee /dev/stderr | grep -q '^0 '"
 
 echo "== Lebenszyklus: deaktivieren, aktivieren, Gruppe verlassen"
 check "e2e-bert: frisch angemeldet, Token gültig" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-bert && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py whoami e2e-bert ok'"
@@ -224,6 +245,13 @@ check "Altes @e2e-bert bleibt gesperrt, nur die alte Verknüpfung" cc conflict e
 check "Status: WARN Chat-Abgleich nennt @e2e-bert" sut "/usr/lib/check_mk_agent/local/havora | grep 'Chat-Abgleich' | tee /dev/stderr | grep -q '^1 .*@e2e-bert'"
 check "Neues e2e-bert: Anmeldung scheitert an MAS, sieht die alten Räume nie" ext login-conflict e2e-bert
 check "Neues AD-Konto wieder gelöscht: kein Konflikt mehr" sh -c "ssh $ssh_opts root@$ip 'samba-tool user delete e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konflikte 0'\""
+
+echo "== Nutzer aus der Antwortdatei (users: admin.test)"
+check "AD-Konto admin.test angelegt (wie es havora-identity künftig tut)" sut "samba-tool user add admin.test --random-password --given-name=Admin --surname=Test >/dev/null"
+check "Abgleich nimmt admin.test in havora-chat-users auf und legt das Konto an" cc sync "'AD-Konto admin.test aus der Antwortdatei (users) in havora-chat-users aufgenommen'"
+check "admin.test Mitglied, @admin.test vorab angelegt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group listmembers havora-chat-users | grep -qx admin.test && grep -q \"Konto @admin.test für AD-Konto admin.test vorab angelegt\" /tmp/sync.log'"
+check "Admin nimmt admin.test heraus: Abgleich sperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-chat-users admin.test' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @admin.test: nicht mehr in'\""
+check "admin.test bleibt draußen (nicht wieder aufgenommen)" sh -c "ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync-not 'aus der Antwortdatei'\" && ssh $ssh_opts root@$ip '! samba-tool group listmembers havora-chat-users | grep -qx admin.test'"
 
 echo "== pgvector"
 check "Datenbank vectortest mit vector, Rolle ohne Superuser nutzt sie" cc vector
@@ -269,6 +297,8 @@ check "Föderation nach Neustart weiter off und zu (havora-chat federation statu
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
 check "Abgleich nach Neustart: Timer aktiv, Lauf ohne Fehler, e2e-anna weiter im Raum" sh -c "ssh $ssh_opts root@$ip 'systemctl is-active -q havora-chat-sync.timer' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konflikte 0'\" && ssh $ssh_opts root@$ip \"cd /; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
+check "Modul-Bot-Token nach Neustart gültig" sut "CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py bot /srv/hv/bottest/chat-bot/token.json"
+check "Anzeigename aus dem AD nach Neustart" cc profile e2e-anna "'Anna Schmidt'" anna.schmidt@$domain
 check "Speicher nach Neustart" memory "nach Neustart"
 
 if [ "$keep" != --keep ]; then

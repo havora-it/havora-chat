@@ -1,3 +1,22 @@
+havora-chat (0.3.1) unstable; urgency=medium
+
+  * Anzeigename und Mail aus dem AD: der Abgleich zieht Änderungen nach
+    (Profil in Synapse über das Systemkonto, Adresse in MAS), nur wenn sie
+    abweichen, mit Eintrag im Journal.
+  * Nutzer aus der Antwortdatei (users) kommen einmalig in die erste
+    Gruppe aus chat.access.user_groups; nimmt ein Admin sie heraus,
+    bleiben sie draußen. Entfernt wird nie.
+  * Bots der Module (chat_bot in module.yaml, havora-core >= 0.14.0):
+    Konto @havora-bot-<modul> ohne AD-Konto, Token mit 90 Tagen Laufzeit in
+    /srv/hv/<modul>/chat-bot/token.json (0600 beim Dienstnutzer), nach 60
+    Tagen erneuert, Units aus restart neu gestartet. Modul aus: Konto
+    gesperrt, Tokens widerrufen. Präfix havora-bot- in MAS für SSO gesperrt.
+  * havora-chat bot token: Standardlaufzeit ein Jahr, --days 0 unbegrenzt.
+  * havora status: „Chat-Bot-Tokens“, WARN, sobald ein Token in weniger
+    als 30 Tagen abläuft.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 23:30:00 +0100
+
 havora-chat (0.3.0) unstable; urgency=medium
 
   * TURN mit havora-turn (coturn), sobald es installiert ist: Synapse gibt

@@ -295,12 +295,12 @@ def token(user):
     return t
 
 
-def step_profile(user):
-    """Anzeigename aus dem AD (MAS übernimmt name)."""
+def step_profile(user, expected=None):
+    """Anzeigename aus dem AD (MAS übernimmt name, der Abgleich zieht Änderungen nach)."""
     p = matrix(token(user)).json("GET", f"https://{host('matrix')}/_matrix/client/v3/profile/"
                                  f"{urllib.parse.quote(mxid(user))}")
-    if not p.get("displayname"):
-        fail(f"kein Anzeigename: {p}")
+    if not p.get("displayname") or (expected and p["displayname"] != expected):
+        fail(f"Anzeigename {p.get('displayname')!r}, erwartet {expected or 'einer'}: {p}")
     print(f"OK {user}: Anzeigename {p['displayname']!r}")
 
 
@@ -569,8 +569,10 @@ def step_rooms(user, name, expect):
 
 
 def step_bot(token_file):
-    """Token aus havora-chat bot token: whoami, Raum anlegen, Nachricht senden (Client-API)."""
+    """Token aus havora-chat bot token bzw. token.json eines Modul-Bots: whoami, Raum anlegen, Nachricht senden."""
     t = Path(token_file).read_text().strip()
+    if t.startswith("{"):
+        t = json.loads(t)["access_token"]
     mx = f"https://{host('matrix')}/_matrix/client/v3"
     b = matrix(t)
     who = b.json("GET", f"{mx}/account/whoami")
