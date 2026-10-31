@@ -1,0 +1,211 @@
+#!/usr/bin/python3 -I
+"""havora-chat: Föderation des Chats schalten (Modul chat, havora-chat).
+
+Ändert chat.federation in der Antwortdatei (dieselbe Quelle wie sonst,
+kein Sonderzustand), prüft sie mit havora validate und wendet sie mit
+havora apply an (nach Rückfrage bzw. mit --yes). Bearbeitet wird wie bei
+havora module enable mit der Bibliothek von havora-core: Andere Abschnitte
+bleiben zeilengenau erhalten, Kommentare im Abschnitt chat gehen verloren.
+
+    havora-chat federation status
+    havora-chat federation off|open
+    havora-chat federation allowlist [SERVER …]
+    havora-chat federation allow SERVER …
+    havora-chat federation deny SERVER …
+
+Details: havora-chat(8).
+"""
+import argparse
+import copy
+import http.client
+import os
+import re
+import socket
+import ssl
+import subprocess
+import sys
+from pathlib import Path
+
+CORE = "/usr/share/havora-core"
+CONFIG = "/var/lib/havora/havora.yaml"
+SERVER = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:[0-9]{1,5})?$")
+MODES = ("off", "allowlist", "open")
+TEXT = {"off": "aus (nur dieser Server)", "allowlist": "nur mit den Servern der Allowlist",
+        "open": "offen (alle Matrix-Server)"}
+
+
+class Error(Exception):
+    pass
+
+
+def change(chat, action, servers=()):
+    """Neuer Abschnitt chat (dict, ohne Standardwerte) nach action; chat bleibt unverändert."""
+    chat = copy.deepcopy(chat or {})
+    fed = chat.setdefault("federation", {})
+    allow = list(fed.get("allowlist", []))
+    servers = list(dict.fromkeys(servers))   # Doppelte nur einmal
+    for server in servers:
+        if not SERVER.match(server):
+            raise Error(f"kein gültiger Matrix-Servername: {server} (z. B. partner.de)")
+    if action in ("off", "open"):
+        if servers:
+            raise Error(f"{action} nimmt keine Server")
+        fed["mode"] = action
+    elif action == "allowlist":
+        allow += [s for s in servers if s not in allow]
+        if not allow:
+            raise Error("Allowlist ist leer: Server angeben, z. B. havora-chat federation allowlist partner.de")
+        fed["mode"] = "allowlist"
+    elif action == "allow":
+        if not servers:
+            raise Error("allow braucht mindestens einen Server")
+        allow += [s for s in servers if s not in allow]
+    elif action == "deny":
+        if not servers:
+            raise Error("deny braucht mindestens einen Server")
+        missing = [s for s in servers if s not in allow]
+        if missing:
+            raise Error("nicht in der Allowlist: " + ", ".join(missing))
+        allow = [s for s in allow if s not in servers]
+        if not allow and fed.get("mode") == "allowlist":
+            raise Error("die Allowlist wäre leer, der Modus ist aber allowlist: erst "
+                        "havora-chat federation off bzw. open, dann deny")
+    else:
+        raise Error(f"unbekannte Aktion {action}")
+    if allow:
+        fed["allowlist"] = allow
+    else:
+        fed.pop("allowlist", None)
+    return chat
+
+
+def describe(chat):
+    """Zeilen für status aus dem Abschnitt chat (Standard: off)."""
+    fed = (chat or {}).get("federation", {})
+    mode = fed.get("mode", "off")
+    lines = [f"Föderation: {mode} – {TEXT[mode]}"]
+    allow = fed.get("allowlist", [])
+    if allow:
+        note = "" if mode == "allowlist" else " (gilt erst mit Modus allowlist)"
+        lines.append("Allowlist: " + ", ".join(allow) + note)
+    elif mode != "off":
+        lines.append("Allowlist: leer")
+    return mode, lines
+
+
+class Local(http.client.HTTPSConnection):
+    """HTTPS an havora-proxy auf diesem Server, Name und Zertifikat für host."""
+
+    def connect(self):
+        sock = socket.create_connection(("127.0.0.1", 443), timeout=self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def reachable(matrix_host):
+    """Antwort der Server-zu-Server-API über havora-proxy (gilt so auch von außen)."""
+    conn = Local(matrix_host, 443, timeout=8, context=ssl.create_default_context())
+    try:
+        conn.request("GET", "/_matrix/key/v2/server", headers={"User-Agent": "havora-chat"})
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def load_answers(path):
+    sys.path.insert(0, CORE)
+    import yaml
+    from havora import answers
+    text = Path(path).read_text()
+    data = yaml.safe_load(text) or {}
+    return text, data, answers
+
+
+def write(path, text):
+    p = Path(path)
+    tmp = p.with_name(f".{p.name}.havora-chat-neu")
+    tmp.write_text(text)
+    os.chmod(tmp, p.stat().st_mode & 0o7777)
+    os.replace(tmp, p)
+
+
+def run(cmd):
+    return subprocess.run(cmd).returncode
+
+
+def status(args):
+    _, data, _ = load_answers(args.config)
+    mode, lines = describe(data.get("chat"))
+    for line in lines:
+        print(line)
+    domain = data["domain"]
+    host = f"{domain.get('hostnames', {}).get('matrix', 'matrix')}.{domain['primary']}"
+    try:
+        code = reachable(host)
+    except (OSError, ssl.SSLError, http.client.HTTPException) as e:
+        print(f"Von außen: nicht prüfbar ({e})")
+        return 1
+    open_ = code == 200
+    print(f"Von außen: Server-zu-Server-API über https://{host} {'erreichbar' if open_ else 'zu'} (HTTP {code})")
+    if open_ != (mode != "off"):
+        print("WARNUNG: weicht vom Modus ab – havora apply ausstehend?")
+        return 1
+    return 0
+
+
+def modify(args):
+    text, data, answers = load_answers(args.config)
+    new_chat = change(data.get("chat"), args.action, args.servers)
+    if new_chat == (data.get("chat") or {}):
+        print("Keine Änderung.")
+        for line in describe(new_chat)[1]:
+            print(line)
+        return 0
+    new = answers.set_section(text, "chat", new_chat)
+    write(args.config, new)
+    if run(["havora", "validate", "-c", args.config]) != 0:
+        write(args.config, text)
+        print("FEHLER Antwortdatei unverändert gelassen", file=sys.stderr)
+        return 1
+    for line in describe(new_chat)[1]:
+        print(line)
+    print(f"Geändert in {args.config}.")
+    if args.no_apply:
+        print("Noch nicht angewendet: havora apply")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Noch nicht angewendet: ohne Terminal mit --yes bestätigen oder havora apply", file=sys.stderr)
+            return 1
+        if input("Jetzt anwenden (havora apply)? [j/N] ").strip().lower() not in ("j", "ja", "y", "yes"):
+            print("Noch nicht angewendet: havora apply")
+            return 0
+    return run(["havora", "apply", "-c", args.config])
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="havora-chat", description="Chat (Matrix) von Havora Workspace verwalten")
+    p.add_argument("-c", "--config", default=CONFIG, help=f"Antwortdatei (Standard: {CONFIG})")
+    sub = p.add_subparsers(dest="command", required=True)
+    f = sub.add_parser("federation", help="Föderation mit anderen Matrix-Servern")
+    f.add_argument("action", choices=("status",) + MODES + ("allow", "deny"))
+    f.add_argument("servers", nargs="*", metavar="SERVER", help="Matrix-Servername (server_name), z. B. partner.de")
+    f.add_argument("-y", "--yes", action="store_true", help="ohne Rückfrage anwenden")
+    f.add_argument("--no-apply", action="store_true", help="nur die Antwortdatei ändern")
+    args = p.parse_args(argv)
+    if os.geteuid() != 0:
+        print("FEHLER havora-chat braucht root (Antwortdatei unter /var/lib/havora)", file=sys.stderr)
+        return 1
+    try:
+        return status(args) if args.action == "status" else modify(args)
+    except Error as e:
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # HavoraError aus havora-core u. a.
+        if type(e).__name__ != "HavoraError":
+            raise
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

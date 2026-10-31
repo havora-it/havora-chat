@@ -1,0 +1,25 @@
+{%- set server = '{"m.server": "' ~ hostname('matrix') ~ ':443"}' -%}
+{%- set client = '{"m.homeserver": {"base_url": "https://' ~ hostname('matrix') ~ '"}, "org.matrix.msc4143.rtc_foci": [{"type": "livekit", "livekit_service_url": "https://' ~ hostname('call') ~ '/livekit/jwt"}]}' -%}
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+# Matrix-Adressen @name:{{ config.domain.primary }}: Delegation an
+# {{ hostname('matrix') }} für Apps (client) und andere Server bzw.
+# lk-jwt-service (server)
+{%- if config.chat.federation.mode == 'off' %}
+# Föderation aus: Server-Erkennung nur für den Server selbst (lk-jwt-service)
+@chat_wk_server_extern {
+	path /.well-known/matrix/server
+	not remote_ip {{ ([config.access.wireguard.address | network] + config.access.internal_networks + ["127.0.0.0/8", "::1"]) | join(" ") }}
+}
+error @chat_wk_server_extern "Föderation ist aus" 404
+{%- endif %}
+@chat_wk_server path /.well-known/matrix/server
+handle @chat_wk_server {
+	header Content-Type application/json
+	respond `{{ server }}` 200
+}
+@chat_wk_client path /.well-known/matrix/client
+handle @chat_wk_client {
+	header Content-Type application/json
+	header Access-Control-Allow-Origin *
+	respond `{{ client }}` 200
+}

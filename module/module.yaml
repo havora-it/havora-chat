@@ -1,0 +1,137 @@
+# Chat und Anrufe (Paket havora-chat, ADR 0008): Matrix-Homeserver Synapse
+# mit Matrix Authentication Service (MAS), Element Web im Browser, Anrufe
+# mit Element Call über LiveKit und lk-jwt-service. Rootless beim
+# Dienstnutzer hv-chat. Anmeldung nur per SSO: Element → MAS → Authelia
+# (havora-identity, 2FA Pflicht), keine Passwörter in Matrix. Datenbanken
+# im gemeinsamen PostgreSQL (havora-db). Föderation nach chat.federation
+# (Standard off).
+name: chat
+package: havora-chat
+# Basispaket (CLAUDE.md, havora-base), nicht in der Minimalausstattung;
+# aktiv, sobald das Paket installiert ist
+tier: base
+user: hv-chat
+datasets:
+  # Home: Konfiguration (Synapse, MAS, Element, LiveKit), Podman-Speicher
+  - name: chat
+  # Synapse /data: Signaturschlüssel des Servers (Föderationsidentität,
+  # nicht ersetzbar)
+  - name: chat/data
+  # Medien (Bilder, Dateien, Sprachnachrichten), große Dateien
+  - name: chat/media
+    properties: {recordsize: 1M}
+# identity: Authelia als OIDC-Anbieter von MAS; proxy: Adressen und
+# Hauptdomain (.well-known, havora-proxy >= 0.5.0); db: PostgreSQL
+requires: [host, identity, proxy, db]
+# matrix.<domain> (Synapse, Client-API), chat.<domain> (Element Web),
+# account.<domain> (MAS: Anmeldung, Konto, Geräte), call.<domain>
+# (LiveKit und lk-jwt-service); übersteuerbar mit domain.hostnames
+hostnames: [matrix, chat, account, call]
+oidc_clients:
+  # MAS meldet sich bei Authelia an (vertraulich, PKCE). Der Pfad endet
+  # mit der ULID des Anbieters in mas.yaml.j2 (upstream_oauth2)
+  - id: matrix
+    name: Chat
+    redirect_uris: ["https://{{ hostname('account') }}/upstream/callback/01K8HAVRA0CHAT0AVTHEN00000"]
+    scopes: [openid, profile, email, groups]
+databases: [synapse, mas]
+secrets:
+  - {name: synapse_macaroon, type: token}
+  - {name: synapse_form, type: token}
+  # Gemeinsames Secret von Synapse und MAS (Admin-API, Token-Prüfung)
+  - {name: mas_matrix, type: token}
+  # Verschlüsselung von Cookies und Datenbankfeldern in MAS (32 Byte als
+  # Hex aus dem Passwort); nie ändern, sonst sind die Daten weg
+  - {name: mas_encryption, type: password}
+  # Signaturschlüssel von MAS (ID-Token)
+  - {name: mas_rsa, type: rsa, bits: 2048}
+  # API-Schlüssel havora von LiveKit (lk-jwt-service, Webhooks)
+  - {name: livekit_secret, type: token}
+healthchecks: [havora-chat-synapse, havora-chat-mas, havora-chat-element-web, havora-chat-livekit, havora-chat-lk-jwt]
+notices:
+  - when: "config.smtp is not defined"
+    path: smtp
+    level: info
+    message: >-
+      kein SMTP-Relay (smtp): Der Chat verschickt keine Benachrichtigungen
+      über ungelesene Nachrichten per Mail
+  - when: "config.chat.federation.mode == 'open'"
+    path: chat/federation/mode
+    level: info
+    message: >-
+      offene Föderation: Nutzer können Räumen anderer Matrix-Server
+      beitreten. Das braucht deutlich mehr Speicher und Platz (große Räume
+      begrenzt chat.federation.limit_remote_rooms), und Inhalte fremder
+      Server landen auf diesem Server
+  - when: "config.website is defined and config.website.get('mode') == 'external'"
+    path: website/mode
+    level: warning
+    message: >-
+      Website unter der Hauptdomain liegt woanders (website.mode: external):
+      Sie muss /.well-known/matrix/client und /.well-known/matrix/server
+      ausliefern (Inhalt: README von havora-chat), sonst finden Apps wie
+      Element X den Server nur über matrix.<domain> und die Föderation
+      geht nicht
+status_checks:
+  # Synapse, MAS, Element Web, LiveKit, lk-jwt-service (bin/status)
+  - run: bin/status
+files:
+  - template: synapse.yaml.j2
+    dest: "{{ home }}/synapse.yaml"
+    mode: "0600"
+    owner: hv-chat
+    reload: [havora-chat-synapse.service]
+    restart: true
+  - template: synapse-log.yaml.j2
+    dest: "{{ home }}/synapse-log.yaml"
+    owner: hv-chat
+    reload: [havora-chat-synapse.service]
+    restart: true
+  - template: mas.yaml.j2
+    dest: "{{ home }}/mas.yaml"
+    mode: "0600"
+    owner: hv-chat
+    reload: [havora-chat-mas.service]
+    restart: true
+  - template: element.json.j2
+    dest: "{{ home }}/element.json"
+    owner: hv-chat
+    reload: [havora-chat-element-web.service]
+    restart: true
+  - template: livekit.yaml.j2
+    dest: "{{ home }}/livekit.yaml"
+    mode: "0600"
+    owner: hv-chat
+    reload: [havora-chat-livekit.service]
+    restart: true
+  - template: lk-jwt.env.j2
+    dest: "{{ home }}/lk-jwt.env"
+    mode: "0600"
+    owner: hv-chat
+    reload: [havora-chat-lk-jwt.service]
+    restart: true
+  # Adressen und Schalter für bin/status (ohne Secrets)
+  - template: status.env.j2
+    dest: "{{ home }}/status.env"
+    owner: hv-chat
+  # Adressen bei havora-proxy (Schnittstelle: README von havora-proxy)
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/chat.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+  # .well-known/matrix/* unter der Hauptdomain (havora-proxy >= 0.5.0)
+  - template: proxy-apex.caddy.j2
+    dest: /etc/havora/proxy.d/apex/chat.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+  # LiveKit (Network=host): ICE über TCP 7881 und UDP 7882 öffentlich
+  - template: chat.nft.j2
+    dest: /etc/havora/firewall.d/50-chat.nft
+    check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]
+    reload: [havora-firewall.service]
+quadlets:
+  - file: havora-chat-synapse.container
+  - file: havora-chat-mas.container
+  - file: havora-chat-element-web.container
+  - file: havora-chat-livekit.container
+  - file: havora-chat-lk-jwt.container

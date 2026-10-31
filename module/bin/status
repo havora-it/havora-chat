@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+"""Dienste „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“ und
+„Chat-Föderation“ für havora status (module.yaml: status_checks).
+
+Liest die Adressen aus $HAVORA_HOME/status.env und fragt nur lesend:
+Synapse direkt (127.0.0.1:8008/health) und über havora-proxy
+(https://matrix.<domain>/_matrix/client/versions), MAS über den Proxy
+(OpenID-Konfiguration), Element Web direkt (config.json), lk-jwt-service
+(127.0.0.1:8070/healthz) und LiveKit (127.0.0.1:7880). Bei Föderation off
+muss die Server-zu-Server-API über den Proxy zu sein (403). Ausgabe im
+Format des Checkmk-Local-Checks ohne Präfix.
+"""
+import http.client
+import os
+import socket
+import ssl
+from pathlib import Path
+
+HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/chat"))
+TIMEOUT = 8
+# Für Tests: anderer Port statt 443 bzw. HTTP statt HTTPS
+PROXY_PORT = int(os.environ.get("HAVORA_CHAT_PROXY_PORT", "443"))
+PROXY_TLS = os.environ.get("HAVORA_CHAT_PROXY_TLS", "1") == "1"
+
+
+def settings():
+    values = {}
+    for line in (HOME / "status.env").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not key.startswith("#"):
+            values[key.strip()] = value.strip()
+    return values
+
+
+class Local(http.client.HTTPSConnection):
+    """HTTPS an havora-proxy auf diesem Server, Name und Zertifikat für host."""
+
+    def connect(self):
+        sock = socket.create_connection(("127.0.0.1", PROXY_PORT), timeout=self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def get(host, path, port=None):
+    """port: direkt auf 127.0.0.1:<port> (HTTP); sonst über havora-proxy."""
+    if port is not None:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=TIMEOUT)
+    elif PROXY_TLS:
+        conn = Local(host, PROXY_PORT, timeout=TIMEOUT, context=ssl.create_default_context())
+    else:
+        conn = http.client.HTTPConnection("127.0.0.1", PROXY_PORT, timeout=TIMEOUT)
+    try:
+        conn.request("GET", path, headers={"Host": host, "User-Agent": "havora-status"})
+        r = conn.getresponse()
+        return r.status, r.read()
+    finally:
+        conn.close()
+
+
+def check(name, fn):
+    try:
+        state, text = fn()
+    except (OSError, ValueError, http.client.HTTPException, ssl.SSLError) as e:
+        state, text = 2, f"nicht erreichbar: {e}"
+    print(f'{state} "{name}" - {text}')
+
+
+def main():
+    try:
+        s = settings()
+    except OSError as e:
+        print(f'3 "Chat" - status.env nicht lesbar: {e}')
+        return
+
+    def synapse():
+        status, _ = get("localhost", "/health", 8008)
+        if status != 200:
+            return 2, f"Synapse antwortet {status} (127.0.0.1:8008/health)"
+        status, body = get(s["MATRIX_HOST"], "/_matrix/client/versions")
+        if status != 200 or b"versions" not in body:
+            return 2, f"Synapse über havora-proxy: {status} (https://{s['MATRIX_HOST']})"
+        return 0, f"Synapse bereit, Adressen @name:{s['SERVER_NAME']} über https://{s['MATRIX_HOST']}"
+
+    def mas():
+        status, body = get(s["ACCOUNT_HOST"], "/.well-known/openid-configuration")
+        if status != 200 or b"issuer" not in body:
+            return 2, f"MAS über havora-proxy: {status} (https://{s['ACCOUNT_HOST']})"
+        return 0, f"MAS bereit (https://{s['ACCOUNT_HOST']}), Anmeldung über Authelia"
+
+    def element():
+        status, body = get("localhost", "/config.json", 8088)
+        if status != 200 or s["MATRIX_HOST"].encode() not in body:
+            return 2, f"Element Web antwortet {status} bzw. ohne Homeserver (127.0.0.1:8088)"
+        return 0, f"Element Web bereit (https://{s['CHAT_HOST']})"
+
+    def calls():
+        status, _ = get("localhost", "/healthz", 8070)
+        if status != 200:
+            return 2, f"lk-jwt-service antwortet {status} (127.0.0.1:8070/healthz)"
+        status, _ = get("localhost", "/", 7880)
+        if status != 200:
+            return 2, f"LiveKit antwortet {status} (127.0.0.1:7880)"
+        return 0, f"LiveKit und lk-jwt-service bereit (https://{s['CALL_HOST']})"
+
+    def federation():
+        mode = s.get("FEDERATION", "off")
+        if mode != "off":
+            return 0, f"Föderation {mode}"
+        status, _ = get(s["MATRIX_HOST"], "/_matrix/key/v2/server")
+        if status != 403:
+            return 2, f"Föderation off, aber Server-zu-Server-API über havora-proxy antwortet {status}"
+        return 0, "Föderation off: Server-zu-Server-API zu"
+
+    check("Chat", synapse)
+    check("Chat-Anmeldung", mas)
+    check("Chat im Browser", element)
+    check("Anrufe", calls)
+    check("Chat-Föderation", federation)
+
+
+if __name__ == "__main__":
+    main()

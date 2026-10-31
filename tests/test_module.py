@@ -1,0 +1,326 @@
+"""Modul chat: Vertrag, Schema, Templates, Quadlets, Routen.
+
+Rendert wie havora-core (Jinja2, StrictUndefined, gleiche Globals und
+Filter), aber ohne dessen Paket: Die CI darf das private freehold-core nicht
+lesen. Gegen das echte havora-core rendert tests/render.py (lokal).
+"""
+import configparser
+import copy
+import ipaddress
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import jinja2
+import jsonschema
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = ROOT / "module"
+META = yaml.safe_load((MODULE / "module.yaml").read_text())
+SCHEMA = json.loads((MODULE / "schema.json").read_text())
+ULID = "01K8HAVRA0CHAT0AVTHEN00000"
+CONFIG = {
+    "customer": {"id": "muster", "name": "Muster & Söhne", "timezone": "Europe/Berlin"},
+    "domain": {"primary": "muster.de", "hostnames": {}},
+    "access": {"wireguard": {"address": "10.77.0.1/24"}, "internal_networks": ["192.168.10.0/24"]},
+    "identity": {"realm": "ad.muster.de", "authelia": {}},
+    "proxy": {},
+    "smtp": {"host": "smtp.example.net", "encryption": "starttls", "username": "u", "password": "secret:smtp_password",
+             "sender": "Havora <noreply@muster.de>"},
+    "chat": {"federation": {"mode": "off", "allowlist": [], "limit_remote_rooms": 1.0},
+             "call": {"udp_port": 7882, "tcp_port": 7881}, "max_upload_size": "100M",
+             "remote_media_lifetime": "90d", "brand": "Chat", "language": "de", "log_level": "warning"},
+}
+RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
+         "MemoryMax=", "HealthCmd=")
+# Secrets mit der Form von havora-core (password: 32 Zeichen, rsa: PEM)
+FAKE = {"mas_rsa": "PEM-PLATZHALTER\nZEILE 2\n",
+        "mas_encryption": "geheim-mas-encryption-32-zeichen"}
+CONTAINERS = ["havora-chat-synapse", "havora-chat-mas", "havora-chat-element-web", "havora-chat-livekit",
+              "havora-chat-lk-jwt"]
+
+
+def smtp_helper(config):
+    """Nachbau von smtp() aus havora-core (nur gemeinsamer Abschnitt)."""
+    def smtp(override=None, fallback=None, name=None):
+        relay = config.get("smtp")
+        if not relay:
+            return None
+        enc = relay.get("encryption", "starttls")
+        address = re.search(r"<(.*)>", relay["sender"]).group(1)
+        return {"source": "smtp", "host": relay["host"], "port": relay.get("port") or
+                {"starttls": 587, "tls": 465, "none": 25}[enc], "encryption": enc,
+                "username": relay.get("username"), "password": "geheim-smtp" if relay.get("password") else None,
+                "sender": f"{name} <{address}>", "sender_name": name, "sender_address": address}
+    return smtp
+
+
+def env(directory, config):
+    def hostname(name):
+        return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
+
+    def database(name=None):
+        assert name in META["databases"]
+        return {"name": name, "user": name, "secret": f"db_{name}", "host": "127.0.0.1", "port": 5432,
+                "password": f"geheim-db_{name}"}
+
+    clients = [{"id": c["id"], "module": "chat", "secret": "oidc_" + c["id"], "scopes": c["scopes"],
+                "token_endpoint_auth_method": c.get("token_endpoint_auth_method", "client_secret_basic")}
+               for c in META["oidc_clients"]]
+    e = jinja2.Environment(loader=jinja2.FileSystemLoader(str(directory)), undefined=jinja2.StrictUndefined,
+                           keep_trailing_newline=True, autoescape=False)
+    e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
+    e.globals.update(config=config, facts={}, module=META, home="/srv/hv/chat", hostname=hostname,
+                     secret=lambda n: FAKE.get(n, f"geheim-{n}"),
+                     oidc_clients=clients, ldap_accounts=[], databases=[], smtp=smtp_helper(config),
+                     database=database)
+    return e
+
+
+def render(name, config=None, quadlet=False):
+    return env(MODULE / ("quadlet" if quadlet else "templates"), config or CONFIG).get_template(name).render()
+
+
+def configured(**chat):
+    config = copy.deepcopy(CONFIG)
+    for key, value in chat.items():
+        if isinstance(value, dict):
+            config["chat"][key].update(value)
+        else:
+            config["chat"][key] = value
+    return config
+
+
+def parse(text):
+    p = configparser.ConfigParser(strict=False, interpolation=None)
+    p.optionxform = str
+    p.read_string(text)
+    return p
+
+
+def test_module_contract():
+    assert META["name"] == "chat" and META["package"] == "havora-chat" and META["tier"] == "base"
+    assert META["user"] == "hv-chat" and META["requires"] == ["host", "identity", "proxy", "db"]
+    assert META["hostnames"] == ["matrix", "chat", "account", "call"]
+    assert META["databases"] == ["synapse", "mas"]
+    datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
+    assert datasets == {"chat": {}, "chat/data": {}, "chat/media": {"recordsize": "1M"}}
+    assert META["healthchecks"] == CONTAINERS
+    assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
+    assert {q["file"] for q in META["quadlets"]} == {p.name for p in (MODULE / "quadlet").iterdir()}
+    for entry in META["files"]:
+        if "secret(" in (MODULE / "templates" / entry["template"]).read_text() or \
+                "database(" in (MODULE / "templates" / entry["template"]).read_text():
+            assert entry["mode"] == "0600" and entry["owner"] == "hv-chat", entry["template"]
+    assert os.access(MODULE / "bin/status", os.X_OK)
+
+
+def test_oidc_client_matches_mas_provider():
+    (client,) = META["oidc_clients"]
+    assert client["id"] == "matrix" and "public" not in client
+    uri = env(MODULE, CONFIG).from_string(client["redirect_uris"][0]).render()
+    assert uri == f"https://account.muster.de/upstream/callback/{ULID}"
+    mas = yaml.safe_load(render("mas.yaml.j2"))
+    (provider,) = mas["upstream_oauth2"]["providers"]
+    assert provider["id"] == ULID and provider["client_id"] == "matrix"
+    assert provider["issuer"] == "https://sso.muster.de" and provider["pkce_method"] == "always"
+    assert provider["client_secret"] == "geheim-oidc_matrix" and provider["fetch_userinfo"] is True
+    claims = provider["claims_imports"]
+    assert claims["skip_confirmation"] is True and claims["localpart"]["action"] == "require"
+    # Die Vorlagen von MAS bleiben unberührt (raw)
+    assert claims["localpart"]["template"] == "{{ user.preferred_username | lower }}"
+
+
+def test_mas_no_passwords_db_and_secrets():
+    mas = yaml.safe_load(render("mas.yaml.j2"))
+    assert mas["passwords"]["enabled"] is False
+    assert mas["account"]["password_registration_enabled"] is False
+    assert mas["database"] == {"host": "169.254.1.3", "port": 5432, "username": "mas", "password": "geheim-db_mas",
+                               "database": "mas", "ssl_mode": "disable", "max_connections": 10}
+    assert mas["matrix"] == {"kind": "synapse", "homeserver": "muster.de", "endpoint": "http://169.254.1.3:8008/",
+                             "secret": "geheim-mas_matrix"}
+    assert re.fullmatch(r"[0-9a-f]{64}", mas["secrets"]["encryption"])
+    assert mas["secrets"]["keys"][0]["key"] == "PEM-PLATZHALTER\nZEILE 2\n"
+    assert mas["http"]["public_base"] == "https://account.muster.de/"
+    assert mas["email"]["transport"] == "smtp" and mas["email"]["mode"] == "starttls"
+    no_relay = copy.deepcopy(CONFIG)
+    del no_relay["smtp"]
+    assert yaml.safe_load(render("mas.yaml.j2", no_relay))["email"]["transport"] == "blackhole"
+
+
+@pytest.mark.parametrize("mode", ["off", "allowlist", "open"])
+def test_synapse_federation(mode):
+    config = configured(federation={"mode": mode, "allowlist": ["partner.de"] if mode == "allowlist" else []})
+    syn = yaml.safe_load(render("synapse.yaml.j2", config))
+    names = syn["listeners"][0]["resources"][0]["names"]
+    if mode == "off":
+        assert names == ["client", "openid"] and syn["federation_domain_whitelist"] == []
+    elif mode == "allowlist":
+        assert names == ["client", "federation"] and syn["federation_domain_whitelist"] == ["partner.de"]
+    else:
+        assert names == ["client", "federation"] and "federation_domain_whitelist" not in syn
+    assert syn["trusted_key_servers"] == []
+    assert syn["limit_remote_rooms"] == {"enabled": True, "complexity": 1.0}
+
+
+def test_synapse_basics():
+    syn = yaml.safe_load(render("synapse.yaml.j2"))
+    assert syn["server_name"] == "muster.de" and syn["public_baseurl"] == "https://matrix.muster.de/"
+    assert syn["database"]["args"]["host"] == "169.254.1.3" and syn["database"]["args"]["user"] == "synapse"
+    assert syn["matrix_authentication_service"] == {"enabled": True, "endpoint": "http://169.254.1.3:8085/",
+                                                   "secret": "geheim-mas_matrix"}
+    assert syn["enable_registration"] is False and syn["url_preview_enabled"] is False
+    assert syn["matrix_rtc"]["transports"] == [{"type": "livekit",
+                                               "livekit_service_url": "https://call.muster.de/livekit/jwt"}]
+    assert syn["experimental_features"] == {"msc3266_enabled": True, "msc4143_enabled": True,
+                                            "msc4222_enabled": True}
+    assert syn["email"]["require_transport_security"] is True and syn["email"]["notif_from"] == "\"Chat\" <noreply@muster.de>"
+    no_limit = yaml.safe_load(render("synapse.yaml.j2", configured(federation={"limit_remote_rooms": 0})))
+    assert "limit_remote_rooms" not in no_limit
+    log = yaml.safe_load(render("synapse-log.yaml.j2"))
+    assert log["root"]["level"] == "WARNING"
+
+
+def test_element_config():
+    el = json.loads(render("element.json.j2"))
+    assert el["default_server_config"]["m.homeserver"] == {"base_url": "https://matrix.muster.de",
+                                                         "server_name": "muster.de"}
+    assert el["disable_custom_urls"] is True and el["disable_guests"] is True
+    # Keine Dienste Dritter: Integrationen, Fehlerberichte, Karten
+    assert el["integrations_ui_url"] == "" and el["bug_report_endpoint_url"] == "" and el["map_style_url"] == ""
+    assert el["setting_defaults"]["UIFeature.registration"] is False
+
+
+def test_livekit_and_jwt():
+    lk = yaml.safe_load(render("livekit.yaml.j2"))
+    assert lk["bind_addresses"] == ["127.0.0.1"] and lk["port"] == 7880
+    assert lk["rtc"] == {"tcp_port": 7881, "udp_port": 7882, "use_external_ip": False}
+    assert lk["keys"] == {"havora": "geheim-livekit_secret"} and lk["room"]["auto_create"] is False
+    assert lk["webhook"]["urls"] == ["http://127.0.0.1:8070/sfu_webhook"] and lk["turn"]["enabled"] is False
+    nat = yaml.safe_load(render("livekit.yaml.j2", configured(call={"node_ip": "203.0.113.5"})))
+    assert nat["rtc"]["node_ip"] == "203.0.113.5"
+    jwt = dict(line.split("=", 1) for line in render("lk-jwt.env.j2").splitlines() if line and line[0] != "#")
+    assert jwt["LIVEKIT_URL"] == "wss://call.muster.de/livekit/sfu" and jwt["LIVEKIT_KEY"] == "havora"
+    assert jwt["LIVEKIT_FULL_ACCESS_HOMESERVERS"] == "muster.de" and jwt["LIVEKIT_JWT_BIND"] == ":8070"
+
+
+def test_firewall_snippet():
+    text = render("chat.nft.j2")
+    assert "add element inet host public_tcp { 7881 }" in text
+    assert "add element inet host public_udp { 7882 }" in text
+
+
+def test_proxy_routes():
+    text = render("proxy.caddy.j2")
+    for host in ("matrix.muster.de {", "chat.muster.de {", "account.muster.de {", "call.muster.de {"):
+        assert host in text
+    assert text.count("import havora-public") == 4
+    assert "reverse_proxy 127.0.0.1:8008" in text and "reverse_proxy 127.0.0.1:8085" in text
+    assert "handle_path /livekit/jwt/*" in text and "handle_path /livekit/sfu/*" in text
+    assert 'error @chat_federation "Föderation ist aus" 403' in text
+    assert "not path /_matrix/federation/v1/openid/userinfo" in text
+    assert "not remote_ip 10.77.0.0/24 192.168.10.0/24 127.0.0.0/8 ::1" in text
+    assert "@chat_wk_server_extern" in text
+    open_ = render("proxy.caddy.j2", configured(federation={"mode": "open"}))
+    assert "@chat_federation" not in open_ and "@chat_wk_server_extern" not in open_
+    assert "@chat_wk_server_extern" in render("proxy-apex.caddy.j2")
+    assert "@chat_wk_server_extern" not in render("proxy-apex.caddy.j2", configured(federation={"mode": "open"}))
+    apex = render("proxy-apex.caddy.j2")
+    server = re.search(r"respond `(.*?)` 200", apex).group(1)
+    assert json.loads(server) == {"m.server": "matrix.muster.de:443"}
+    client = json.loads(re.findall(r"respond `(.*?)` 200", apex)[1])
+    assert client["m.homeserver"]["base_url"] == "https://matrix.muster.de"
+    assert client["org.matrix.msc4143.rtc_foci"][0]["livekit_service_url"] == "https://call.muster.de/livekit/jwt"
+
+
+def test_hostnames_override():
+    config = copy.deepcopy(CONFIG)
+    config["domain"]["hostnames"] = {"matrix": "m", "chat": "talk", "account": "konto", "call": "rtc"}
+    assert "talk.muster.de {" in render("proxy.caddy.j2", config)
+    assert yaml.safe_load(render("synapse.yaml.j2", config))["public_baseurl"] == "https://m.muster.de/"
+    assert "https://konto.muster.de/upstream/callback/" in env(MODULE, config).from_string(
+        META["oidc_clients"][0]["redirect_uris"][0]).render()
+
+
+@pytest.mark.parametrize("name", CONTAINERS)
+def test_quadlet_rules(name):
+    text = render(f"{name}.container", quadlet=True)
+    q = parse(text)
+    c = q["Container"]
+    for rule in RULES:
+        assert rule in text, f"{name}: {rule} fehlt"
+    assert c["ContainerName"] == name
+    assert re.fullmatch(r"registry\.havora-it\.de/havora-chat/[a-z-]+:\d+\.\d+", c["Image"])
+    assert c["ReadOnly"] == "true" and c["DropCapability"] == "all" and c["NoNewPrivileges"] == "true"
+    assert c["AutoUpdate"] == "registry" and c["LogDriver"] == "journald"
+    assert "UserNS" not in c, "keep-id kopiert große Images beim ersten Start"
+    assert "geheim-" not in text
+    ports = re.findall(r"^PublishPort=(.*)$", text, re.MULTILINE)
+    assert all(p.startswith("127.0.0.1:") for p in ports)
+    if name == "havora-chat-livekit":
+        assert c["Network"] == "host" and not ports
+    else:
+        assert len(ports) == 1
+
+
+def test_quadlet_lk_jwt_reaches_proxy():
+    text = render("havora-chat-lk-jwt.container", quadlet=True)
+    for name in ("muster.de", "matrix.muster.de", "call.muster.de"):
+        assert f"AddHost={name}:169.254.1.3" in text
+
+
+def test_quadlet_mas_reads_config():
+    # mas.yaml ist 0600 hv-chat: lesbar nur für root im Container
+    assert parse(render("havora-chat-mas.container", quadlet=True))["Container"]["User"] == "0:0"
+
+
+def test_quadlet_healthcheck_tools():
+    image = "registry.havora-it.de/havora-chat/busybox:1.37"
+    for name in ("havora-chat-mas", "havora-chat-lk-jwt"):
+        q = parse(render(f"{name}.container", quadlet=True))
+        c = q["Container"]
+        assert c["Mount"] == f"type=image,source={image},destination=/opt/havora-health,rw=false"
+        assert c["HealthCmd"].startswith('["/opt/havora-health/bin/wget", '), "Exec-Form: keine Shell im Image"
+        assert q["Service"]["ExecStartPre"] == f"/bin/sh -c 'podman image exists {image} || podman pull -q {image} >/dev/null'"
+
+
+def test_quadlet_memory_open_federation():
+    q = parse(render("havora-chat-synapse.container", configured(federation={"mode": "open"}), quadlet=True))
+    assert q["Service"]["MemoryMax"] == "2G"
+
+
+def test_schema():
+    jsonschema.Draft202012Validator.check_schema(SCHEMA)
+    chat = copy.deepcopy(SCHEMA["properties"]["chat"])
+    defs = {"fqdn": {"type": "string", "pattern": r"^[a-z0-9.-]+\.[a-z]{2,}$"}}
+    v = jsonschema.Draft202012Validator({**chat, "$defs": defs})
+    assert not list(v.iter_errors({}))
+    assert not list(v.iter_errors({"federation": {"mode": "allowlist", "allowlist": ["partner.de"]}}))
+    assert list(v.iter_errors({"federation": {"mode": "allowlist"}}))
+    assert list(v.iter_errors({"federation": {"mode": "maybe"}}))
+    assert list(v.iter_errors({"call": {"udp_port": 80}}))
+    assert chat["properties"]["federation"]["properties"]["mode"]["default"] == "off"
+
+
+def test_notices():
+    texts = {n["path"]: n for n in META["notices"]}
+    assert texts["smtp"]["level"] == "info" and texts["website/mode"]["level"] == "warning"
+
+
+def test_status_without_settings(tmp_path):
+    out = subprocess.run([str(MODULE / "bin/status")], capture_output=True, text=True,
+                         env=dict(os.environ, HAVORA_HOME=str(tmp_path))).stdout
+    assert out.startswith('3 "Chat" - status.env nicht lesbar')
+
+
+def test_status_services_down(tmp_path):
+    (tmp_path / "status.env").write_text(render("status.env.j2"))
+    out = subprocess.run([str(MODULE / "bin/status")], capture_output=True, text=True,
+                         env=dict(os.environ, HAVORA_HOME=str(tmp_path), HAVORA_CHAT_PROXY_PORT="1",
+                                  HAVORA_CHAT_PROXY_TLS="0")).stdout
+    names = re.findall(r'^\d "([^"]+)"', out, re.MULTILINE)
+    assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation"]

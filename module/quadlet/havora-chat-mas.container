@@ -1,0 +1,57 @@
+# Matrix Authentication Service: Anmeldung (Authelia als vorgelagerter
+# Anbieter), Konten, Geräte und Tokens für Synapse. Nur auf 127.0.0.1:8085
+# für havora-proxy (account.<domain> und die Anmelde-Pfade von
+# matrix.<domain>). Konfiguration %h/mas.yaml (0600), Daten in PostgreSQL.
+[Unit]
+Description=Havora: Chat-Anmeldung (Matrix Authentication Service)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-chat/mas:1.28
+ContainerName=havora-chat-mas
+# Authelia ({{ hostname('sso') }}) über havora-proxy, PostgreSQL und
+# Synapse auf 127.0.0.1 des Hosts: 169.254.1.3
+Network=pasta:--map-host-loopback,169.254.1.3
+AddHost={{ hostname('sso') }}:169.254.1.3
+PublishPort=127.0.0.1:8085:8085/tcp
+# Als root im Container (= hv-chat, ohne Capabilities) statt UID 65532 des
+# Images: nur so ist die Konfiguration lesbar (0600 hv-chat)
+User=0:0
+Volume=%h/mas.yaml:/config/config.yaml:ro
+# Zertifikate des Hosts (Authelia hinter havora-proxy)
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+Environment=TZ={{ config.customer.timezone }}
+# Datenbank auf Stand bringen, Konfiguration (Anbieter) abgleichen, starten
+Exec=server -c /config/config.yaml
+# Statisches BusyBox (musl) nur für den Healthcheck: das Image enthält
+# außer dem Programm nichts (kein wget, keine Shell)
+Mount=type=image,source=registry.havora-it.de/havora-chat/busybox:1.37,destination=/opt/havora-health,rw=false
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=mas
+# Exec-Form: Das Image hat keine Shell (sonst /bin/sh -c)
+HealthCmd=["/opt/havora-health/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8086/health"]
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=60s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+# Image für den Healthcheck nur ziehen, wenn es fehlt (Podman 5.4 kennt
+# keine Pull-Policy für .image-Units): ein Start ohne Registry scheitert
+# nicht
+ExecStartPre=/bin/sh -c 'podman image exists registry.havora-it.de/havora-chat/busybox:1.37 || podman pull -q registry.havora-it.de/havora-chat/busybox:1.37 >/dev/null'
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=192M
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

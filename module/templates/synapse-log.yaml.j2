@@ -1,0 +1,22 @@
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+# Synapse loggt nach stderr (Journal über LogDriver=journald), Stufe {{ config.chat.log_level | upper }}
+version: 1
+formatters:
+  plain:
+    format: "%(name)s - %(lineno)d - %(levelname)s - %(request)s - %(message)s"
+handlers:
+  console:
+    class: logging.StreamHandler
+    formatter: plain
+    filters: [context]
+filters:
+  context:
+    (): synapse.logging.context.LoggingContextFilter
+    request: ""
+loggers:
+  synapse.storage.SQL:
+    level: WARNING
+root:
+  level: {{ config.chat.log_level | upper }}
+  handlers: [console]
+disable_existing_loggers: false

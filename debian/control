@@ -1,0 +1,23 @@
+Source: havora-chat
+Section: admin
+Priority: optional
+Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://code.bashclub.org/freehold-office/freehold-chat
+Vcs-Git: https://code.bashclub.org/freehold-office/freehold-chat.git
+Vcs-Browser: https://code.bashclub.org/freehold-office/freehold-chat
+Rules-Requires-Root: no
+
+Package: havora-chat
+Architecture: all
+Depends: havora-core (>= 0.12.1), havora-host (>= 0.5.0), havora-db (>= 0.1.0), havora-identity (>= 0.8.0), havora-proxy (>= 0.5.0), podman, python3, ${misc:Depends}
+Description: Havora Workspace – Chat und Anrufe (Matrix Synapse, Element)
+ Chat und Anrufe auf Basis von Matrix: Synapse mit Matrix Authentication
+ Service, Element Web unter chat.<domain>, Anrufe mit Element Call über
+ LiveKit, rootless in den Containern des Dienstnutzers hv-chat.
+ .
+ Modul chat für havora: Anmeldung nur per SSO über Authelia
+ (havora-identity, 2FA Pflicht), Datenbanken im gemeinsamen PostgreSQL
+ (havora-db), Föderation abschaltbar (Standard aus), LiveKit als
+ Edge-Dienst mit einem UDP- und einem TCP-Port.
