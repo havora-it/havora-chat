@@ -5,11 +5,11 @@ havora-chat (0.1.0) unstable; urgency=medium
     lk-jwt-service 0.9, rootless beim Dienstnutzer hv-chat.
   * Adressen matrix.<domain> (Synapse), chat.<domain> (Element Web),
     account.<domain> (MAS), call.<domain> (LiveKit, lk-jwt-service);
-    .well-known/matrix/* unter der Hauptdomain (havora-proxy >= 0.4.0).
+    .well-known/matrix/* unter der Hauptdomain (havora-proxy >= 0.5.0).
   * Anmeldung nur per SSO: Element → MAS → Authelia (OIDC-Client matrix,
     2FA), Konten bei der ersten Anmeldung aus dem AD, keine Passwörter.
   * Datenbanken synapse und mas im gemeinsamen PostgreSQL (havora-db,
-    module.yaml: databases, havora-core >= 0.11.1).
+    module.yaml: databases, havora-core >= 0.12.1).
   * Föderation chat.federation.mode off (Standard: Server-zu-Server-API
     am Proxy zu), allowlist oder open.
   * LiveKit mit Network=host, öffentlich nur UDP 7882 und TCP 7881;

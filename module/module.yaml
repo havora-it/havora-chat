@@ -21,7 +21,7 @@ datasets:
   - name: chat/media
     properties: {recordsize: 1M}
 # identity: Authelia als OIDC-Anbieter von MAS; proxy: Adressen und
-# Hauptdomain (.well-known, havora-proxy >= 0.4.0); db: PostgreSQL
+# Hauptdomain (.well-known, havora-proxy >= 0.5.0); db: PostgreSQL
 requires: [host, identity, proxy, db]
 # matrix.<domain> (Synapse, Client-API), chat.<domain> (Element Web),
 # account.<domain> (MAS: Anmeldung, Konto, Geräte), call.<domain>
@@ -119,7 +119,7 @@ files:
     dest: /etc/havora/proxy.d/chat.caddy
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
-  # .well-known/matrix/* unter der Hauptdomain (havora-proxy >= 0.4.0)
+  # .well-known/matrix/* unter der Hauptdomain (havora-proxy >= 0.5.0)
   - template: proxy-apex.caddy.j2
     dest: /etc/havora/proxy.d/apex/chat.caddy
     check: [/usr/sbin/havora-proxy, check]

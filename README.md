@@ -6,9 +6,9 @@ Chat und Anrufe von Havora Workspace, Basismodul `chat` für `havora` (ADR 0008)
 
 Stand 0.1.0:
 - Synapse, MAS, Element Web und lk-jwt-service laufen rootless beim Dienstnutzer `hv-chat`, nur auf `127.0.0.1` hinter havora-proxy. LiveKit ist Edge-Dienst mit `Network=host`; öffentlich sind nur UDP 7882 und TCP 7881.
-- Matrix-Adressen `@name:<domain>`; Adressen `matrix.<domain>` (Synapse), `chat.<domain>` (Element Web), `account.<domain>` (MAS: Anmeldung, Konto, Geräte), `call.<domain>` (Anrufe), alle mit `domain.hostnames` übersteuerbar. `.well-known/matrix/*` unter der Hauptdomain (havora-proxy ≥ 0.4.0).
+- Matrix-Adressen `@name:<domain>`; Adressen `matrix.<domain>` (Synapse), `chat.<domain>` (Element Web), `account.<domain>` (MAS: Anmeldung, Konto, Geräte), `call.<domain>` (Anrufe), alle mit `domain.hostnames` übersteuerbar. `.well-known/matrix/*` unter der Hauptdomain (havora-proxy ≥ 0.5.0).
 - Anmeldung nur per SSO: Element → MAS → Authelia (havora-identity, 2FA Pflicht). Matrix kennt keine Passwörter; Konten entstehen bei der ersten Anmeldung aus dem AD (Nutzername, Anzeigename, Mail), ohne Rückfrage.
-- Datenbanken `synapse` und `mas` im gemeinsamen PostgreSQL von havora-db (module.yaml `databases`, havora-core ≥ 0.11.1).
+- Datenbanken `synapse` und `mas` im gemeinsamen PostgreSQL von havora-db (module.yaml `databases`, havora-core ≥ 0.12.1).
 - Föderation nach `chat.federation.mode`, Standard `off`.
 
 ## Was `havora apply` einrichtet
