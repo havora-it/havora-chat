@@ -263,6 +263,12 @@ def test_quadlet_rules(name):
         assert len(ports) == 1
 
 
+def test_quadlet_lk_jwt_reaches_proxy():
+    text = render("havora-chat-lk-jwt.container", quadlet=True)
+    for name in ("muster.de", "matrix.muster.de", "call.muster.de"):
+        assert f"AddHost={name}:169.254.1.3" in text
+
+
 def test_quadlet_mas_reads_config():
     # mas.yaml ist 0600 hv-chat: lesbar nur für root im Container
     assert parse(render("havora-chat-mas.container", quadlet=True))["Container"]["User"] == "0:0"

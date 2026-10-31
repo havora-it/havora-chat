@@ -289,7 +289,8 @@ def step_chat():
     anna, bert = matrix(token("e2e-anna")), matrix(token("e2e-bert"))
     room = anna.json("POST", f"{mx}/createRoom", {"name": "E2E " + secrets.token_hex(3), "preset": "private_chat",
                                                    "invite": [mxid("e2e-bert")]})["room_id"]
-    if not room.endswith(":" + identity.domain()):
+    # Ab Raumversion 12 ohne Servernamen (!<hash>), davor !<id>:<server>
+    if not room.startswith("!"):
         fail(f"Raum {room}")
     bert.json("POST", f"{mx}/join/{urllib.parse.quote(room)}", {})
     text = "Hallo von Havora " + secrets.token_hex(4)
