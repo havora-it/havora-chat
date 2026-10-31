@@ -9,6 +9,15 @@ havora-chat (0.3.0) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 20:50:00 +0100
 
+havora-chat (0.2.1) unstable; urgency=medium
+
+  * Mail über smtp() von havora-core 0.13.2 (module.yaml: smtp, Name
+    Chat): mit havora-mail senden Synapse und MAS über das lokale Stalwart
+    (Konto havora-smtp-chat, AddHost in beiden Containern), sonst direkt
+    über smtp.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 20:00:00 +0100
+
 havora-chat (0.2.0) unstable; urgency=medium
 
   * Zugang nur über AD-Gruppen (Entscheidung 2026-10-31): chatten darf,

@@ -87,8 +87,10 @@ chat:
   brand: Chat
   language: de                   # de | en
   log_level: warning
-smtp: {...}                      # gemeinsames Relay: Benachrichtigungen über ungelesene Nachrichten
+smtp: {...}                      # Relay: Benachrichtigungen über ungelesene Nachrichten
 ```
+
+Mail (Synapse, MAS) über `smtp()` von havora-core (≥ 0.13.2), Absender „Chat <`smtp.sender`>“: Ist havora-mail aktiv, über das lokale Stalwart (Submission `mail.<domain>:4587` über 127.0.0.1, `AddHost` in beiden Containern, Konto `havora-smtp-chat` mit App-Passwort), sonst direkt über den Abschnitt `smtp`.
 
 - **Föderation `off`:** Synapse bietet die Server-zu-Server-API nicht an (nur `openid`), `federation_domain_whitelist: []`, und havora-proxy weist `/_matrix/federation/*` und `/_matrix/key/*` mit 403 ab (außer `openid/userinfo`). **`allowlist`:** nur mit den genannten Servern. **`open`:** offen, mit `limit_remote_rooms`; mehr Speicher (Grenzen steigen) und Platz, Inhalte fremder Server landen auf dem Server (Hinweis in validate). Schlüssel fremder Server holt Synapse immer direkt (`trusted_key_servers: []`, nicht matrix.org).
 - **Schalten ohne Handarbeit** (`havora-chat`, man `havora-chat(8)`): ändert `chat.federation` in der Antwortdatei (einzige Quelle, kein Sonderzustand), prüft mit `havora validate` (sonst bleibt die alte Fassung) und wendet mit `havora apply` an (Rückfrage, `--yes`, `--no-apply`). Bei `off` liefert havora-proxy auch `/.well-known/matrix/server` nur an den Server selbst (lk-jwt-service), von außen 404. Die Firewall ändert sich nicht: Die Föderation läuft über 443.

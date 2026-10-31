@@ -55,8 +55,12 @@ secrets:
   # Client des Abgleichs mit dem AD bei MAS (Admin-API, client_credentials)
   - {name: mas_admin_client, type: token}
 healthchecks: [havora-chat-synapse, havora-chat-mas, havora-chat-element-web, havora-chat-livekit, havora-chat-lk-jwt]
+# Mail (Synapse: ungelesene Nachrichten, MAS: Konto): ohne havora-mail über
+# smtp, sonst über Stalwart (Konto havora-smtp-chat)
+smtp:
+  name: Chat
 notices:
-  - when: "config.smtp is not defined"
+  - when: "smtp() is none"
     path: smtp
     level: info
     message: >-

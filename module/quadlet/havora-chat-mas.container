@@ -13,6 +13,10 @@ ContainerName=havora-chat-mas
 # Synapse auf 127.0.0.1 des Hosts: 169.254.1.3
 Network=pasta:--map-host-loopback,169.254.1.3
 AddHost={{ hostname('sso') }}:169.254.1.3
+{% if smtp_local() %}
+# Mail über Stalwart (havora-mail) auf 127.0.0.1 des Hosts
+AddHost={{ hostname('mail') }}:169.254.1.3
+{% endif %}
 PublishPort=127.0.0.1:8085:8085/tcp
 # Admin-API nur für havora-chat-sync auf dem Host
 PublishPort=127.0.0.1:8087:8087/tcp
