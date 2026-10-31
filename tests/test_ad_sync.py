@@ -518,7 +518,9 @@ def test_status_sync(tmp_path):
     assert status(tmp_path, dict(good, conflicts=["emil"])).startswith("1 ")
     assert "@emil" in status(tmp_path, dict(good, conflicts=["emil"]))
     assert status(tmp_path, dict(good, time=old)).startswith("1 ")
-    assert status(tmp_path, dict(good, ok=False, error="MAS weg")).startswith("2 ")
+    assert status(tmp_path, dict(good, ok=False, error="MAS weg"), conf_age=7200).startswith("2 ")
+    # Frisch eingerichtet, erster Lauf gescheitert: WARN
+    assert status(tmp_path, dict(good, ok=False, error="MAS weg")).startswith("1 ")
     # Einzelner Fehlschlag nach einem erfolgreichen Lauf: nur WARN
     assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=now).startswith("1 ")
     assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=old).startswith("2 ")

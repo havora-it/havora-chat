@@ -137,7 +137,12 @@ def main():
             # Einzelner Fehlschlag (z. B. Neustart von MAS): WARN; seit über
             # einer Stunde kein erfolgreicher Lauf: CRIT
             ok_at = data.get("last_ok")
-            recent = ok_at and (now - datetime.datetime.fromisoformat(ok_at)).total_seconds() <= SYNC_MAX_AGE
+            if ok_at:
+                recent = (now - datetime.datetime.fromisoformat(ok_at)).total_seconds() <= SYNC_MAX_AGE
+            else:
+                # Noch nie erfolgreich: Frisch eingerichtet (Dienste starten
+                # noch) ist das nur WARN
+                recent = SYNC_CONF.exists() and now.timestamp() - SYNC_CONF.stat().st_mtime <= SYNC_MAX_AGE
             return (1 if recent else 2), (f"Abgleich mit dem AD gescheitert ({last['time']}): {last.get('error')}"
                                           + ("" if recent else "; seit über einer Stunde kein erfolgreicher Lauf"))
         if (now - when).total_seconds() > SYNC_MAX_AGE:
