@@ -1,0 +1,33 @@
+{#- LiveKit SFU (havora-chat-livekit, Network=host). Enthält Secrets (0600 hv-chat). -#}
+{%- set call = config.chat.call -%}
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+# Signalisierung nur auf 127.0.0.1:7880 hinter havora-proxy
+# (call.<domain>/livekit/sfu); Medien über UDP {{ call.udp_port }} (ein
+# Port für alle Teilnehmer) bzw. TCP {{ call.tcp_port }}, öffentlich (50-chat.nft).
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: {{ call.tcp_port }}
+  udp_port: {{ call.udp_port }}
+  # Keine STUN-Abfrage bei Dritten: LiveKit nennt die Adressen seiner
+  # Schnittstellen (VPS: die öffentliche); hinter NAT die öffentliche
+  # Adresse in chat.call.node_ip
+  use_external_ip: false
+{%- if call.node_ip is defined %}
+  node_ip: {{ call.node_ip | tojson }}
+{%- endif %}
+keys:
+  havora: {{ secret('livekit_secret') | tojson }}
+room:
+  # Räume legt nur lk-jwt-service für eigene Nutzer an
+  auto_create: false
+  empty_timeout: 300
+webhook:
+  api_key: havora
+  urls:
+    - "http://127.0.0.1:8070/sfu_webhook"
+turn:
+  enabled: false
+logging:
+  json: true
+  level: info

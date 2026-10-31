@@ -1,0 +1,8 @@
+# Statisch gelinktes BusyBox (musl) für die Healthchecks von MAS und
+# lk-jwt-service: deren Images enthalten nur das Programm (kein wget,
+# keine Shell). Die Container binden es schreibgeschützt ein
+# (Mount=type=image); Quadlet setzt dafür Requires= und After=. Nur ziehen,
+# wenn es fehlt: Ein Start ohne Registry soll nicht scheitern.
+[Image]
+Image=registry.havora-it.de/havora-chat/busybox:1.37
+Policy=missing

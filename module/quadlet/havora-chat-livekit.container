@@ -1,0 +1,39 @@
+{%- set call = config.chat.call -%}
+# LiveKit SFU für Element Call (Edge-Dienst): Network=host, damit die
+# Kette input der Host-Firewall gilt und LiveKit die echten Adressen der
+# Teilnehmer sieht. Medien über UDP {{ call.udp_port }} und TCP {{ call.tcp_port }} (50-chat.nft),
+# Signalisierung nur auf 127.0.0.1:7880 hinter havora-proxy.
+[Unit]
+Description=Havora: Anrufe (LiveKit)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-chat/livekit:1.13
+ContainerName=havora-chat-livekit
+Network=host
+Volume=%h/livekit.yaml:/etc/livekit.yaml:ro
+Exec=--config /etc/livekit.yaml
+Environment=TZ={{ config.customer.timezone }}
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=livekit
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:7880/
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=384M
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

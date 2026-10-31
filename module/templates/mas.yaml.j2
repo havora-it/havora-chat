@@ -1,0 +1,120 @@
+{#- Matrix Authentication Service (havora-chat-mas). Enthält Secrets (0600 hv-chat). -#}
+{%- set db = database('mas') -%}
+{%- set relay = smtp(name='Chat') -%}
+{%- set client = oidc_clients | selectattr('id', 'equalto', 'matrix') | first -%}
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+http:
+  public_base: "https://{{ hostname('account') }}/"
+  # Anfragen kommen über havora-proxy (127.0.0.1 des Hosts, im Container
+  # über pasta)
+  trusted_proxies: [127.0.0.0/8, 169.254.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "::1/128", "fd00::/8"]
+  listeners:
+    - name: web
+      resources:
+        - name: discovery
+        - name: human
+        - name: oauth
+        - name: compat
+        - name: graphql
+        - name: assets
+      binds:
+        - address: "0.0.0.0:8085"
+    # Nur im Container (Healthcheck)
+    - name: internal
+      resources:
+        - name: health
+      binds:
+        - host: 127.0.0.1
+          port: 8086
+
+# Gemeinsames PostgreSQL (havora-db) über 127.0.0.1 des Hosts
+database:
+  host: 169.254.1.3
+  port: {{ db.port }}
+  username: {{ db.user | tojson }}
+  password: {{ db.password | tojson }}
+  database: {{ db.name | tojson }}
+  ssl_mode: disable
+  max_connections: 10
+
+matrix:
+  kind: synapse
+  homeserver: {{ config.domain.primary | tojson }}
+  endpoint: "http://169.254.1.3:8008/"
+  secret: {{ secret('mas_matrix') | tojson }}
+
+secrets:
+  # 32 Byte hex; nie ändern (verschlüsselte Felder wären verloren)
+  encryption: {{ secret('mas_encryption').encode().hex() | tojson }}
+  keys:
+    - kid: havora-rsa
+      key: |
+{{ secret('mas_rsa') | indent(8, true) }}
+
+# Keine Passwörter in Matrix: nur Anmeldung über Authelia
+passwords:
+  enabled: false
+account:
+  # Name und Mail kommen bei jeder Anmeldung aus dem AD
+  email_change_allowed: false
+  displayname_change_allowed: false
+  password_registration_enabled: false
+  password_change_allowed: false
+  password_recovery_enabled: false
+  # Konten verwaltet das AD
+  account_deactivation_allowed: false
+  login_with_email_allowed: false
+
+branding:
+  service_name: {{ config.customer.name | tojson }}
+
+{%- if relay %}
+
+email:
+  from: {{ relay.sender | tojson }}
+  reply_to: {{ relay.sender | tojson }}
+  transport: smtp
+  mode: {{ {'tls': 'tls', 'starttls': 'starttls', 'none': 'plain'}[relay.encryption] }}
+  hostname: {{ relay.host | tojson }}
+  port: {{ relay.port }}
+{%- if relay.username %}
+  username: {{ relay.username | tojson }}
+  password: {{ relay.password | tojson }}
+{%- endif %}
+{%- else %}
+
+email:
+  from: "noreply@{{ config.domain.primary }}"
+  reply_to: "noreply@{{ config.domain.primary }}"
+  transport: blackhole
+{%- endif %}
+
+upstream_oauth2:
+  providers:
+    # Authelia (havora-identity); Client matrix aus module.yaml. Die ULID
+    # steht auch in der Redirect-URI (oidc_clients) und darf sich nie ändern
+    - id: 01K8HAVRA0CHAT0AVTHEN00000
+      human_name: {{ config.customer.name | tojson }}
+      issuer: "https://{{ hostname('sso') }}"
+      client_id: matrix
+      client_secret: {{ secret(client.secret) | tojson }}
+      token_endpoint_auth_method: {{ client.token_endpoint_auth_method }}
+      scope: "{{ client.scopes | join(' ') }}"
+      pkce_method: always
+      # Authelia gibt Name, Mail und Nutzernamen nur über userinfo heraus
+      fetch_userinfo: true
+      claims_imports:
+        # Konto ohne Rückfrage anlegen: alle Werte kommen aus dem AD
+        skip_confirmation: true
+        localpart:
+          action: require
+          template: "{% raw %}{{ user.preferred_username | lower }}{% endraw %}"
+          on_conflict: fail
+        displayname:
+          action: force
+          template: "{% raw %}{{ user.name }}{% endraw %}"
+        email:
+          action: force
+          template: "{% raw %}{{ user.email }}{% endraw %}"
+        account_name:
+          template: "{% raw %}{{ user.preferred_username }}{% endraw %}"

@@ -1,0 +1,44 @@
+# lk-jwt-service: LiveKit-Tokens für Matrix-Nutzer dieses Servers (Element
+# Call). Nur auf 127.0.0.1:8070 für havora-proxy
+# (call.<domain>/livekit/jwt) und die Webhooks von LiveKit. Prüft das
+# OpenID-Token des Nutzers bei Synapse über die Server-Erkennung der
+# Hauptdomain (.well-known über havora-proxy).
+[Unit]
+Description=Havora: Anruf-Tokens (lk-jwt-service)
+After=network-online.target
+
+[Container]
+Image=registry.havora-it.de/havora-chat/lk-jwt:0.9
+ContainerName=havora-chat-lk-jwt
+# Hauptdomain und matrix.<domain> über havora-proxy auf dem Host
+Network=pasta:--map-host-loopback,169.254.1.3
+AddHost={{ config.domain.primary }}:169.254.1.3
+AddHost={{ hostname('matrix') }}:169.254.1.3
+PublishPort=127.0.0.1:8070:8070/tcp
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+EnvironmentFile=%h/lk-jwt.env
+Environment=TZ={{ config.customer.timezone }}
+Mount=type=image,source=havora-chat-busybox.image,destination=/opt/havora-health,rw=false
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=lk-jwt
+HealthCmd=/opt/havora-health/bin/wget -q -O /dev/null http://127.0.0.1:8070/healthz
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=30s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh=48M
+MemoryMax=64M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,129 @@
+{#- Synapse (havora-chat-synapse). Enthält Secrets (0600 hv-chat). -#}
+{%- set chat = config.chat -%}
+{%- set fed = chat.federation -%}
+{%- set db = database('synapse') -%}
+{%- set relay = smtp(name='Chat') -%}
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+server_name: {{ config.domain.primary | tojson }}
+public_baseurl: "https://{{ hostname('matrix') }}/"
+pid_file: /tmp/homeserver.pid
+signing_key_path: /data/signing.key
+media_store_path: /media
+log_config: /config/log.yaml
+report_stats: false
+# Synapse auf 127.0.0.1:8008 des Hosts (PublishPort) hinter havora-proxy.
+# federation: Server-zu-Server-API (nur ohne chat.federation.mode off);
+# openid: /_matrix/federation/v1/openid/userinfo, mit dem lk-jwt-service
+# Nutzer für Anrufe prüft (auch ohne Föderation)
+listeners:
+  - port: 8008
+    bind_addresses: ["0.0.0.0"]
+    type: http
+    tls: false
+    x_forwarded: true
+    resources:
+      - names: [client, {{ 'openid' if fed.mode == 'off' else 'federation' }}]
+        compress: false
+
+# Gemeinsames PostgreSQL (havora-db) über 127.0.0.1 des Hosts
+database:
+  name: psycopg2
+  args:
+    host: 169.254.1.3
+    port: {{ db.port }}
+    user: {{ db.user | tojson }}
+    password: {{ db.password | tojson }}
+    dbname: {{ db.name | tojson }}
+    cp_min: 2
+    cp_max: 10
+    keepalives_idle: 10
+    keepalives_interval: 10
+    keepalives_count: 3
+
+macaroon_secret_key: {{ secret('synapse_macaroon') | tojson }}
+form_secret: {{ secret('synapse_form') | tojson }}
+
+# Anmeldung nur über MAS (Element → MAS → Authelia); Synapse kennt keine
+# Passwörter und keine Registrierung
+matrix_authentication_service:
+  enabled: true
+  endpoint: "http://169.254.1.3:8085/"
+  secret: {{ secret('mas_matrix') | tojson }}
+enable_registration: false
+
+# Föderation: {{ fed.mode }}
+{%- if fed.mode == 'off' %}
+# Keine Server-zu-Server-Verbindungen, weder ein- noch ausgehend
+federation_domain_whitelist: []
+{%- elif fed.mode == 'allowlist' %}
+federation_domain_whitelist:
+{%- for server in fed.allowlist %}
+  - {{ server | tojson }}
+{%- endfor %}
+{%- endif %}
+# Schlüssel fremder Server direkt bei diesen holen, nicht über matrix.org
+trusted_key_servers: []
+suppress_key_server_warning: true
+allow_public_rooms_over_federation: false
+allow_public_rooms_without_auth: false
+{%- if fed.limit_remote_rooms > 0 %}
+limit_remote_rooms:
+  enabled: true
+  complexity: {{ fed.limit_remote_rooms }}
+{%- endif %}
+
+# Ressourcen: Medien bis {{ chat.max_upload_size }}, fremde Medien nach
+# {{ chat.remote_media_lifetime }} löschen, keine Link-Vorschau (holt
+# beliebige Adressen ab: Datenschutz, SSRF)
+max_upload_size: {{ chat.max_upload_size | tojson }}
+media_retention:
+  remote_media_lifetime: {{ chat.remote_media_lifetime | tojson }}
+url_preview_enabled: false
+presence:
+  enabled: true
+user_directory:
+  enabled: true
+  # Kolleginnen finden, auch ohne gemeinsamen Raum
+  search_all_users: true
+
+# Element Call (MatrixRTC): Raumübersicht (MSC3266), Transports-Endpunkt
+# für LiveKit (MSC4143/MSC4519), state_after in sync (MSC4222), verzögerte
+# Ereignisse (MSC4140) gegen hängende Anrufe
+experimental_features:
+  msc3266_enabled: true
+  msc4143_enabled: true
+  msc4222_enabled: true
+max_event_delay_duration: 24h
+rc_message:
+  per_second: 0.5
+  burst_count: 30
+rc_delayed_event_mgmt:
+  per_second: 1
+  burst_count: 20
+matrix_rtc:
+  transports:
+    - type: livekit
+      livekit_service_url: "https://{{ hostname('call') }}/livekit/jwt"
+{%- if relay %}
+
+# Benachrichtigungen über ungelesene Nachrichten per Mail (smtp)
+email:
+  smtp_host: {{ relay.host | tojson }}
+  smtp_port: {{ relay.port }}
+{%- if relay.username %}
+  smtp_user: {{ relay.username | tojson }}
+  smtp_pass: {{ relay.password | tojson }}
+{%- endif %}
+{%- if relay.encryption == 'tls' %}
+  force_tls: true
+{%- elif relay.encryption == 'starttls' %}
+  require_transport_security: true
+{%- else %}
+  enable_tls: false
+{%- endif %}
+  notif_from: {{ ('"' ~ (relay.sender_name or 'Chat') ~ '" <' ~ relay.sender_address ~ '>') | tojson }}
+  app_name: Chat
+  enable_notifs: true
+  notif_for_new_users: true
+  client_base_url: "https://{{ hostname('chat') }}"
+{%- endif %}

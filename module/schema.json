@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "chat": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "description": "Chat und Anrufe (havora-chat, ADR 0008): Matrix Synapse mit MAS, Element Web unter chat.<domain>, Anrufe mit Element Call über LiveKit. Adressen @name:<domain.primary>; matrix, chat, account und call übersteuerbar mit domain.hostnames. Anmeldung nur per SSO über Authelia (2FA Pflicht).",
+      "properties": {
+        "federation": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "mode": {
+              "enum": ["off", "allowlist", "open"],
+              "default": "off",
+              "description": "off: nur interne Kommunikation, Server-zu-Server-API von außen zu; allowlist: nur mit den Servern in allowlist; open: offene Föderation (mehr Speicher und Platz)"
+            },
+            "allowlist": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/fqdn"},
+              "default": [],
+              "description": "Matrix-Servernamen (server_name, z. B. partner.de), nur mit mode allowlist"
+            },
+            "limit_remote_rooms": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1.0,
+              "description": "Komplexitätsgrenze von Synapse für den Beitritt zu Räumen anderer Server (1.0 ≈ mittelgroßer Raum); 0 = keine Grenze"
+            }
+          },
+          "if": {"properties": {"mode": {"const": "allowlist"}}, "required": ["mode"]},
+          "then": {"properties": {"allowlist": {"minItems": 1}}, "required": ["allowlist"]}
+        },
+        "call": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Anrufe (LiveKit, öffentlich erreichbar)",
+          "properties": {
+            "udp_port": {"type": "integer", "minimum": 1024, "maximum": 65535, "default": 7882, "description": "UDP-Port für die Medien aller Teilnehmer (öffentlich)"},
+            "tcp_port": {"type": "integer", "minimum": 1024, "maximum": 65535, "default": 7881, "description": "TCP-Port für Medien, wenn UDP gesperrt ist (öffentlich)"},
+            "node_ip": {
+              "type": "string",
+              "anyOf": [{"format": "ipv4"}, {"format": "ipv6"}],
+              "pattern": "^[0-9A-Fa-f.:]+$",
+              "description": "Öffentliche Adresse, die LiveKit den Teilnehmern nennt, wenn der Server hinter NAT steht (Selfhosting mit Portweiterleitung); sonst die Adressen der Schnittstellen"
+            }
+          }
+        },
+        "max_upload_size": {"type": "string", "pattern": "^[1-9][0-9]*[KMG]$", "default": "100M", "description": "Größte Datei, die Nutzer hochladen können"},
+        "remote_media_lifetime": {"type": "string", "pattern": "^[1-9][0-9]*[dw]$", "default": "90d", "description": "Medien anderer Server nach dieser Zeit löschen (nur mit Föderation)"},
+        "brand": {"type": "string", "minLength": 1, "maxLength": 40, "default": "Chat", "description": "Name in Element Web (Titel, Anmeldung)"},
+        "language": {"enum": ["de", "en"], "default": "de", "description": "Vorgabe der Sprache von Element Web"},
+        "log_level": {"enum": ["error", "warning", "info", "debug"], "default": "warning", "description": "Stufe der Logs von Synapse und lk-jwt-service"}
+      }
+    }
+  }
+}

@@ -1,0 +1,54 @@
+# Matrix-Homeserver Synapse. Nur auf 127.0.0.1:8008 für havora-proxy
+# (matrix.<domain>). Konfiguration %h/synapse.yaml (0600), Signaturschlüssel
+# in %h/data (beim ersten Start erzeugt), Medien in %h/media.
+[Unit]
+Description=Havora: Chat-Server (Matrix Synapse)
+After=network-online.target
+Wants=havora-chat-mas.service
+# Nur mit eingehängten Datasets chat/data und chat/media
+ConditionPathIsMountPoint=%h/data
+ConditionPathIsMountPoint=%h/media
+
+[Container]
+Image=registry.havora-it.de/havora-chat/synapse:1.164
+ContainerName=havora-chat-synapse
+# PostgreSQL (havora-db) und MAS erreicht der Container auf 127.0.0.1 des
+# Hosts: 169.254.1.3 (pasta --map-host-loopback)
+Network=pasta:--map-host-loopback,169.254.1.3
+PublishPort=127.0.0.1:8008:8008/tcp
+# Als root im Container (= hv-chat auf dem Host, ohne Capabilities): So
+# gehören Synapse die Datasets und die Konfiguration von hv-chat
+User=0:0
+Volume=%h/synapse.yaml:/config/homeserver.yaml:ro
+Volume=%h/synapse-log.yaml:/config/log.yaml:ro
+Volume=%h/data:/data
+Volume=%h/media:/media
+Environment=TZ={{ config.customer.timezone }}
+Environment=SYNAPSE_CONFIG_PATH=/config/homeserver.yaml
+# Signaturschlüssel des Servers einmal erzeugen (Föderationsidentität)
+Entrypoint=/bin/sh
+Exec=-c "test -s /data/signing.key || python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys; exec python -m synapse.app.homeserver -c /config/homeserver.yaml"
+ReadOnly=true
+Tmpfs=/tmp:mode=1777
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=synapse
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8008/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthStartPeriod=120s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=300
+MemoryHigh={{ '1536M' if config.chat.federation.mode == 'open' else '768M' }}
+MemoryMax={{ '2G' if config.chat.federation.mode == 'open' else '1G' }}
+
+[Install]
+WantedBy=default.target
