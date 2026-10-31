@@ -231,6 +231,8 @@ sut "systemctl start havora-chat-sync.timer"
 check "Mail-Benachrichtigung über SMTP eingerichtet (Synapse)" sut "grep -q 'smtp_host: \"10.77.0.1\"' /srv/hv/chat/synapse.yaml"
 
 echo "== Föderation (havora-chat federation)"
+# Tokens von MAS gelten 5 min: frisch anmelden
+check "e2e-anna neu angemeldet, Raum mit e2e-carl" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-anna && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py chat e2e-carl'"
 check "Föderation off (Standard): Server-zu-Server-API von außen zu" ext federation off
 check "havora-chat federation status: off, von außen zu" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
 check "havora-chat federation open --yes" sut "havora-chat federation open --yes >/tmp/fed.log 2>&1 || { tail -20 /tmp/fed.log; exit 1; }; grep -q 'mode: open' /var/lib/havora/havora.yaml"

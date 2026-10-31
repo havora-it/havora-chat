@@ -284,6 +284,9 @@ def step_login(user):
 
 def token(user):
     t = state().get("tokens", {}).get(user)
+    # Tokens von MAS gelten 5 min: abgelaufen bzw. ungültig neu anmelden
+    if t and matrix(t).request("GET", f"https://{host('matrix')}/_matrix/client/v3/account/whoami")[0] != 200:
+        t = None
     if not t:
         t, _, _ = login(user)
         tokens = state().get("tokens", {})
@@ -479,14 +482,14 @@ def step_aduser(user, *groups):
     created = samba("user", "show", user, "--attributes=whenCreated").split("whenCreated:")[-1].strip()
     if f"totp_{user}" not in identity.state():
         # Authelia begrenzt die Bestätigung per Mail (429): bis zu dreimal warten
-        for attempt in range(3):
+        for attempt in range(6):
             try:
                 identity.step_totp(user)
                 break
             except SystemExit:
-                if attempt == 2:
+                if attempt == 5:
                     raise
-                time.sleep(70)
+                time.sleep(90)
     print(f"OK AD-Konto {user} {'angelegt' if new else 'vorhanden'} (whenCreated {created}), TOTP"
           + (", Gruppen " + ", ".join(groups) if groups else ""))
 
