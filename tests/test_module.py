@@ -46,18 +46,40 @@ CONTAINERS = ["havora-chat-synapse", "havora-chat-mas", "havora-chat-element-web
               "havora-chat-lk-jwt"]
 
 
-def smtp_helper(config):
-    """Nachbau von smtp() aus havora-core (nur gemeinsamer Abschnitt)."""
-    def smtp(override=None, fallback=None, name=None):
-        relay = config.get("smtp")
-        if not relay:
+def split_sender(text):
+    """Wie havora.render.split_sender."""
+    match = re.fullmatch(r'\s*"?(.*?)"?\s*<([^<>]+)>\s*', text)
+    return (match.group(1).strip(), match.group(2).strip()) if match else ("", text.strip())
+
+
+def smtp_helper(config, module):
+    """Nachbau von smtp() aus havora-core 0.13.2 (Renderer._smtp). havora-mail
+    gilt als aktiv, wenn config den Abschnitt mail hat: Dann sendet das Modul
+    über Stalwart (Konto havora-smtp-<modul>), sonst direkt über smtp."""
+    def smtp(name=None):
+        primary = config["domain"]["primary"]
+        name = name or (META.get("smtp") or {}).get("name")
+        shared = config.get("smtp") or {}
+        local = "mail" in config and module != "mail"
+        if not shared and not local:
             return None
-        enc = relay.get("encryption", "starttls")
-        address = re.search(r"<(.*)>", relay["sender"]).group(1)
-        return {"source": "smtp", "host": relay["host"], "port": relay.get("port") or
-                {"starttls": 587, "tls": 465, "none": 25}[enc], "encryption": enc,
-                "username": relay.get("username"), "password": "geheim-smtp" if relay.get("password") else None,
-                "sender": f"{name} <{address}>", "sender_name": name, "sender_address": address}
+        if module in shared.get("senders", {}):
+            sender_name, address = split_sender(shared["senders"][module])
+        else:
+            sender_name, address = split_sender(shared.get("sender") or f"noreply@{primary}")
+            sender_name = name or sender_name
+        common = {"sender": f"{sender_name} <{address}>" if sender_name else address,
+                  "sender_name": sender_name, "sender_address": address}
+        if local:
+            return {"source": "mail", "local": True, "host": f"mail.{primary}", "port": 4587,
+                    "encryption": "starttls", "username": f"havora-smtp-{module}@{primary}",
+                    "password": f"geheim-smtp_{module}", **common}
+        encryption = shared.get("encryption", "starttls")
+        password = shared.get("password")
+        return {"source": "smtp", "local": False, "host": shared["host"],
+                "port": shared.get("port") or {"starttls": 587, "tls": 465, "none": 25}[encryption],
+                "encryption": encryption, "username": shared.get("username"),
+                "password": f"geheim-{password[7:]}" if password else None, **common}
     return smtp
 
 
@@ -78,7 +100,7 @@ def env(directory, config):
     e.filters["network"] = lambda v: str(ipaddress.ip_interface(v).network)
     e.globals.update(config=config, facts={}, module=META, home="/srv/hv/chat", hostname=hostname,
                      secret=lambda n: FAKE.get(n, f"geheim-{n}"),
-                     oidc_clients=clients, ldap_accounts=[], databases=[], smtp=smtp_helper(config),
+                     oidc_clients=clients, ldap_accounts=[], databases=[], smtp=smtp_helper(config, "chat"), smtp_local=lambda: "mail" in config,
                      database=database)
     return e
 
@@ -203,6 +225,20 @@ def test_mas_no_passwords_db_and_secrets():
     no_relay = copy.deepcopy(CONFIG)
     del no_relay["smtp"]
     assert yaml.safe_load(render("mas.yaml.j2", no_relay))["email"]["transport"] == "blackhole"
+
+
+def test_mail_via_stalwart():
+    """Mit havora-mail: Synapse und MAS über Stalwart (Konto havora-smtp-chat, 127.0.0.1)."""
+    config = dict(CONFIG, mail={})
+    mas = yaml.safe_load(render("mas.yaml.j2", config))["email"]
+    assert mas["hostname"] == "mail.muster.de" and mas["port"] == 4587 and mas["mode"] == "starttls"
+    assert mas["username"] == "havora-smtp-chat@muster.de" and mas["password"] == "geheim-smtp_chat"
+    syn = yaml.safe_load(render("synapse.yaml.j2", config))["email"]
+    assert syn["smtp_host"] == "mail.muster.de" and syn["smtp_user"] == "havora-smtp-chat@muster.de"
+    assert syn["notif_from"] == '"Chat" <noreply@muster.de>'
+    for name in ("havora-chat-synapse.container", "havora-chat-mas.container"):
+        assert "AddHost=mail.muster.de:169.254.1.3" in render(name, config, quadlet=True)
+        assert "AddHost=mail." not in render(name, quadlet=True)
 
 
 @pytest.mark.parametrize("mode", ["off", "allowlist", "open"])
