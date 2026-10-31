@@ -116,6 +116,26 @@ tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, 
 
 Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öffentlicher Client, Test-SMTP, AD-Nutzer mit TOTP). `tests/vm/chat-e2e.py` meldet sich wie Element Web an (dynamischer Client bei MAS, PKCE, Weiterleitung zu Authelia mit Passwort und TOTP, Rückkehr mit Code, Token), lässt zwei AD-Nutzer in einem Raum chatten, prüft die geschlossene Föderation und Element Call (OpenID-Token, LiveKit-JWT von lk-jwt-service, `rtc/validate` bei LiveKit).
 
+**VM-Test** auf dem Proxmox der Sandbox (VM 9291, bashclub OS aus der testing-ISO, 4 vCPU, 16 GB RAM, 2026-10-31) ✅ 60 Prüfungen, 0 Fehler; Minimalausstattung (core 0.12.1, firewall, crowdsec, identity 0.8.0, proxy 0.5.0, antivirus) plus havora-db 0.1.0 und havora-chat:
+- `validate` ohne Warnung zu chat und db, `apply`, Idempotenz; alle Container healthy, read-only, ohne Capabilities; Ports nur auf `127.0.0.1` außer LiveKit 7881/tcp und 7882/udp; Datasets mit recordsize; Rolle `synapse` kommt nicht in die Datenbank `mas`.
+- Element Web und `config.json`, `.well-known/matrix/client` unter Hauptdomain und `matrix.`; Login-Typen nur `m.login.sso`/`m.login.token`, MAS ohne Passwortfeld.
+- Anmeldung wie Element Web aus dem Namespace `extern` (dynamischer Client, PKCE, Authelia mit Passwort und TOTP, Zustimmung, Rückkehr mit Code) für e2e-anna und e2e-bert; in MAS 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 Passwörter.
+- e2e-anna legt einen Raum an und lädt e2e-bert ein, er tritt bei, die Nachricht kommt bei ihm an.
+- Föderation `off`: `/_matrix/federation/*`, `/_matrix/key/*` 403, `.well-known/matrix/server` von außen 404, `openid/userinfo` erreichbar, `/_synapse/admin` und `/_synapse/mas` 403; Synapse verweigert auch ausgehend. `havora-chat federation open`: von außen erreichbar; `allowlist partner.example`: partner.example versucht, fremd.example verweigert; `allow`/`deny`, ungültiger Name abgewiesen (Antwortdatei unverändert); zurück auf `off`: wieder zu; nach dem Neustart weiter `off`.
+- Element Call: `rtc/transports` nennt `call.<domain>`, lk-jwt-service stellt das LiveKit-Token aus (falsches OpenID-Token 401), LiveKit nimmt es an (`rtc/validate`); TCP 7881 von außen offen.
+- nmap von außen (IPv4 und IPv6, alle TCP-Ports): offen nur 80, 443, 7881. Keine CrowdSec-Sperre für den Nutzer.
+- Neustart: Entsperren über Tang, alle Container healthy, Status grün, `apply -n` leer, Anmeldung, Chat und Anruf-Token wieder.
+
+**Speicher** (MemoryCurrent der Units; Server gesamt inkl. ARC):
+
+| Zeitpunkt | Synapse | MAS | Element Web | LiveKit | lk-jwt | PostgreSQL | Server belegt | ARC |
+|---|---|---|---|---|---|---|---|---|
+| nach dem Start | 160 MiB | 53 MiB | 10 MiB | 35 MiB | 29 MiB | 135 MiB | 5394 MiB | 2887 MiB |
+| nach Anmeldung und Chat | 135 MiB | 61 MiB | 10 MiB | 60 MiB | 32 MiB | 135 MiB | 5670 MiB | 2958 MiB |
+| nach Neustart, Anmeldung, Chat | 170 MiB | 92 MiB | 10 MiB | 61 MiB | 36 MiB | 134 MiB | 3317 MiB | 702 MiB |
+
+Chat und Datenbank zusammen etwa 0,4–0,5 GB bei zwei Nutzern; mit Föderation `open` und großen Räumen deutlich mehr (Messung offen, ADR 0008).
+
 ## Offen
 
 - **lk-jwt-service als Application Service** (MSC4195/MSC4502/MSC4512): prüft die Raummitgliedschaft und übernimmt verzögerte Abmeldungen; braucht experimentelle Schalter in Synapse. Bis dahin der eigenständige Modus: Jeder Nutzer dieses Servers bekommt ein Token für einen beliebigen Raumnamen.
@@ -124,5 +144,6 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - **Gleichnamige Konten:** Wird ein AD-Konto gelöscht und unter gleichem Namen neu angelegt, scheitert die Anmeldung (`on_conflict: fail`, neue `sub`); Übernahme des alten Matrix-Kontos ist eine Entscheidung.
 - `synapse_auto_compressor` als Timer und Aufräumen alter Medien (ADR 0008), Messung mit `mode: open` (M4).
 - Element X und Element Call mit echtem Anruf zwischen zwei Geräten nicht geprüft (im E2E nur Token und Erreichbarkeit).
+- **LiveKit nach Neustart einmal hängen geblieben** (E2E-Lauf 6 von 7): Unit `activating`, Container aber `healthy` (Benachrichtigung von `Notify=healthy` offenbar verloren); in vier weiteren Neustarts nicht wieder aufgetreten. Beobachten; ggf. Fehlerbericht an Podman (5.4).
 
 Lizenz: AGPL-3.0-or-later.
