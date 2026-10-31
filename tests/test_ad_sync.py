@@ -205,6 +205,8 @@ class FakeServer:
             self.rooms[rid] = {"state": state, "members": {me: ("join", me)}}
             return 200, {"room_id": rid}
         parts = path.split("/")
+        if path.endswith("/override_ratelimit"):
+            return 200, {}
         if path.startswith("/_synapse/admin/v1/join/"):
             room = self.rooms[parts[-1]]
             room["members"][body["user_id"]] = ("join", body["user_id"])
@@ -384,7 +386,7 @@ def test_room_from_group_join_and_kick(world):
     assert data["state"][("m.room.name", "")] == {"name": "Projekt Alpha"}
     assert data["state"][("m.room.encryption", "")]["algorithm"] == "m.megolm.v1.aes-sha2"
     power = data["state"][("m.room.power_levels", "")]
-    assert power["users"] == {"@havora-system:muster.de": 100} and power["invite"] == 100
+    assert "users" not in power and power["invite"] == 100
     assert power["events"]["org.matrix.msc3401.call.member"] == 0, "Anrufe im Raum"
     assert set(data["members"]) == {"@havora-system:muster.de", "@anna:muster.de"}
     assert result["rooms"]["havora-room-projekt"]["joined"] == ["@anna:muster.de"]

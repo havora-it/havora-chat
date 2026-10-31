@@ -287,7 +287,12 @@ class Synapse:
         self.http = transport
 
     def call(self, method, path, body=None, expect=(200,)):
-        status, data = self.http(method, f"{self.base}{path}", {"Authorization": f"Bearer {self.token}"}, body)
+        for _ in range(5):
+            status, data = self.http(method, f"{self.base}{path}", {"Authorization": f"Bearer {self.token}"}, body)
+            if status != 429:
+                break
+            # Ratenbegrenzung von Synapse: warten wie verlangt
+            time.sleep(min(((data or {}).get("retry_after_ms") or 1000) / 1000, 30))
         if status not in expect:
             raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}")
         return status, data
@@ -469,7 +474,12 @@ class Sync:
         state["locked_by_sync"] = sorted(locked_by_sync)
 
         if self.conf.get("rooms", {}).get("enabled", True) and not self.dry:
-            self.rooms(users, linked, wanted, accounts)
+            # Fehler bei den Räumen halten die Konten nicht auf (Sperren gelten schon)
+            try:
+                self.rooms(users, linked, wanted, accounts)
+            except SyncError as e:
+                self.result["room_error"] = str(e)
+                self.warn(f"Räume aus AD-Gruppen: {e}")
         return self.result
 
     # --- Räume aus AD-Gruppen ---------------------------------------------
@@ -500,6 +510,9 @@ class Sync:
         me = f"@{self.conf['system_user']}:{server}"
         mx = self.synapse_factory(token)
         try:
+            # Systemkonto ohne Ratenbegrenzung (viele Räume und Mitglieder je Lauf)
+            mx.call("POST", f"/_synapse/admin/v1/users/{q(me)}/override_ratelimit",
+                    {"messages_per_second": 0, "burst_count": 0}, expect=(200, 404))
             self._rooms(mx, me, groups, users, linked, accounts, server)
         finally:
             try:
@@ -596,7 +609,9 @@ class Sync:
             # Mitglieder verwaltet nur das AD (über das Systemkonto): Einladen,
             # Entfernen und Raumeinstellungen nur mit Stufe 100
             "power_level_content_override": {
-                "users": {me: 100}, "users_default": 0, "events_default": 0, "state_default": 100,
+                # Ab Raumversion 12 hat der Ersteller (Systemkonto) die höchste
+                # Stufe ohne Eintrag in users; ein Eintrag wäre ein Fehler
+                "users_default": 0, "events_default": 0, "state_default": 100,
                 "invite": 100, "kick": 100, "ban": 100, "redact": 50,
                 "events": {"m.room.name": 100, "m.room.topic": 100, "m.room.avatar": 100,
                            "m.room.power_levels": 100, "m.room.encryption": 100,

@@ -152,6 +152,8 @@ def main():
             return 1, ("Matrix-Name belegt von einem früheren AD-Konto gleichen Namens: "
                        + ", ".join("@" + c for c in conflicts) + " (Anmeldung scheitert; README von havora-chat, "
                        "„Gleichnamige Konten“). " + summary)
+        if last.get("room_error"):
+            return 1, f"Räume aus AD-Gruppen nicht abgeglichen: {last['room_error']}. {summary}"
         return 0, f"Abgleich mit dem AD {last['time']}: {summary}"
 
     check("Chat", synapse)

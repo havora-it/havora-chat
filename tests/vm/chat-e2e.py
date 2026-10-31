@@ -23,6 +23,7 @@ import re
 import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -139,8 +140,16 @@ def register_client(b):
     return meta, client["client_id"], chat
 
 
-def login(user):
-    """Authelia (Passwort + TOTP), dann Code-Flow bei MAS wie Element Web. Gibt (Token, Notizen) zurück."""
+class LoginStopped(Exception):
+    """Anmeldung endete wie erwartet vorzeitig (expect: denied bzw. error)."""
+
+
+def login(user, expect=None):
+    """Authelia (Passwort + TOTP), dann Code-Flow bei MAS wie Element Web. Gibt (Token, Notizen) zurück.
+
+    expect="denied": Authelia muss den Client verweigern (access_denied zurück an MAS);
+    expect="error": MAS muss mit einer Fehlerseite enden. Beides wirft LoginStopped mit dem Grund.
+    """
     sso = f"https://{host('sso')}"
     b = Browser()
     notes = []
@@ -167,6 +176,11 @@ def login(user):
         if url.startswith(redirect) and "code=" in url:
             break
         u = urllib.parse.urlsplit(url)
+        if u.hostname == host("account") and "/upstream/callback/" in u.path and "error=" in u.query:
+            error = urllib.parse.parse_qs(u.query).get("error", [""])[0]
+            if expect == "denied" and error == "access_denied":
+                raise LoginStopped(f"Authelia verweigert ({error}), {', '.join(notes) or 'ohne Formular'}")
+            fail(f"Authelia antwortet MAS mit error={error}")
         if u.hostname == host("sso") and "/consent" in u.path:
             flow = urllib.parse.parse_qs(u.query)["flow_id"][0]
             b.json("GET", f"{sso}/api/oidc/consent?flow_id={flow}")
@@ -183,6 +197,9 @@ def login(user):
             continue
         page = data.decode(errors="replace")
         if status != 200:
+            if expect == "error" and u.hostname == host("account"):
+                raise LoginStopped(f"MAS {u.path.split('/')[1]}: HTTP {status} " + re.sub(r"\s+", " ", html.unescape(
+                    re.sub(r"<[^>]+>", " ", page)))[:400])
             fail(f"{u.hostname}{u.path}: HTTP {status} {page[:300]!r}")
         if re.search(r'type="password"', page):
             fail(f"{u.hostname}{u.path}: Passwortfeld angeboten")
@@ -198,6 +215,9 @@ def login(user):
         elif links:
             notes.append(f"Anbieter-Link {u.path}")
             url, method, body = absolute(url, html.unescape(links[0])), "GET", None
+        elif expect == "error" and u.hostname == host("account"):
+            raise LoginStopped(f"MAS {u.path}: " + re.sub(r"\s+", " ", html.unescape(
+                re.sub(r"<[^>]+>", " ", page)))[:400])
         else:
             fail(f"{u.hostname}{u.path}: weder Weiterleitung noch Formular: {page[:400]!r}")
     else:
@@ -281,12 +301,12 @@ def step_profile(user):
     print(f"OK {user}: Anzeigename {p['displayname']!r}")
 
 
-def step_chat():
-    """e2e-anna legt einen Raum an und lädt e2e-bert ein; die Nachricht kommt an."""
+def step_chat(partner="e2e-bert"):
+    """e2e-anna legt einen Raum an und lädt partner ein; die Nachricht kommt an."""
     mx = f"https://{host('matrix')}/_matrix/client/v3"
-    anna, bert = matrix(token("e2e-anna")), matrix(token("e2e-bert"))
+    anna, bert = matrix(token("e2e-anna")), matrix(token(partner))
     room = anna.json("POST", f"{mx}/createRoom", {"name": "E2E " + secrets.token_hex(3), "preset": "private_chat",
-                                                   "invite": [mxid("e2e-bert")]})["room_id"]
+                                                   "invite": [mxid(partner)]})["room_id"]
     # Ab Raumversion 12 ohne Servernamen (!<hash>), davor !<id>:<server>
     if not room.startswith("!"):
         fail(f"Raum {room}")
@@ -305,9 +325,9 @@ def step_chat():
         if any(e.get("content", {}).get("body") == text and e.get("sender") == mxid("e2e-anna") for e in events):
             break
     else:
-        fail("Nachricht kam bei e2e-bert nicht an")
+        fail(f"Nachricht kam bei {partner} nicht an")
     save(room=room)
-    print(f"OK Raum {room}: e2e-bert eingeladen und beigetreten, Nachricht von e2e-anna bei e2e-bert angekommen")
+    print(f"OK Raum {room}: {partner} eingeladen und beigetreten, Nachricht von e2e-anna bei {partner} angekommen")
 
 
 def federation_denied(server):
@@ -434,13 +454,145 @@ def step_tcp(port):
     print(f"OK TCP {port} auf {ADDR} erreichbar")
 
 
+# --- Zugang über AD-Gruppen, Lebenszyklus, Räume, Bots (havora-chat >= 0.2.0) --
+
+def samba(*args, check=True, stdin=None):
+    r = subprocess.run(["samba-tool", *args], input=stdin, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        fail(f"samba-tool {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[:200]}")
+    return r.stdout
+
+
+def step_aduser(user, *groups):
+    """AD-Nutzer mit Mail (neu, falls es ihn nicht gibt), Passwort, TOTP; Mitglied in groups."""
+    d = identity.domain()
+    users = identity.state().get("users") or {}
+    new = user not in samba("user", "list").split()
+    password = "Hv-" + secrets.token_urlsafe(12) + "9a" if new or user not in users else users[user]
+    if new:
+        samba("user", "add", user, "--random-password", f"--mail-address={user}@{d}", f"--given-name={user}")
+    samba("user", "setpassword", user, stdin=f"{password}\n{password}\n")
+    users[user] = password
+    identity.save(users=users)
+    for group in groups:
+        samba("group", "addmembers", group, user)
+    created = samba("user", "show", user, "--attributes=whenCreated").split("whenCreated:")[-1].strip()
+    if f"totp_{user}" not in identity.state():
+        # Authelia begrenzt die Bestätigung per Mail (429): bis zu dreimal warten
+        for attempt in range(3):
+            try:
+                identity.step_totp(user)
+                break
+            except SystemExit:
+                if attempt == 2:
+                    raise
+                time.sleep(70)
+    print(f"OK AD-Konto {user} {'angelegt' if new else 'vorhanden'} (whenCreated {created}), TOTP"
+          + (", Gruppen " + ", ".join(groups) if groups else ""))
+
+
+def step_mfa_reset(user):
+    """Gleichnamig neu angelegtes Konto: das alte TOTP gilt nicht mehr (havora-identity mfa-guard)."""
+    st = identity.state()
+    old = st.get(f"totp_{user}") or fail(f"kein altes TOTP für {user}")
+    s = identity.login(user)   # Passwort des neuen Kontos muss gehen
+    try:
+        s.api("POST", "/api/secondfactor/totp", {"token": identity.fresh_totp(old)})
+    except SystemExit:
+        st = identity.state()
+        st.pop(f"totp_{user}", None)
+        identity.STATE.write_text(json.dumps(st))
+        print(f"OK {user}: altes TOTP-Gerät abgewiesen (vom Vorgänger gleichen Namens)")
+        return
+    fail(f"{user}: neues AD-Konto meldet sich mit dem TOTP des alten an")
+
+
+def step_denied(user):
+    """Nicht in chat.access.user_groups: Authelia verweigert den Client, MAS legt kein Konto an."""
+    try:
+        login(user, expect="denied")
+    except LoginStopped as e:
+        print(f"OK {user}: {e}")
+        return
+    fail(f"{user}: Anmeldung am Chat gelungen, obwohl nicht in havora-chat-users")
+
+
+def step_login_conflict(user):
+    """Neues AD-Konto mit dem Namen eines alten: Authelia lässt durch, MAS verweigert (Name belegt)."""
+    try:
+        login(user, expect="error")
+    except LoginStopped as e:
+        text = str(e)
+        if "User exists" not in text and "not linked" not in text:
+            fail(f"{user}: unerwarteter Fehler bei MAS: {text}")
+        print(f"OK {user}: kein Zugriff auf das alte Matrix-Konto ({text[:160]})")
+        return
+    fail(f"{user}: neues AD-Konto bekam das alte Matrix-Konto")
+
+
+def step_whoami(user, expect):
+    """Gespeichertes Token von user: gültig (ok) bzw. ungültig (invalid)."""
+    t = state().get("tokens", {}).get(user) or fail(f"kein Token für {user}")
+    status, _, data = matrix(t).request("GET", f"https://{host('matrix')}/_matrix/client/v3/account/whoami")
+    if expect == "ok" and status != 200:
+        fail(f"{user}: Token ungültig (HTTP {status} {data[:120]!r})")
+    if expect == "invalid" and status == 200:
+        fail(f"{user}: Token gilt noch")
+    print(f"OK {user}: Token {'gültig' if status == 200 else 'ungültig'} (HTTP {status}"
+          + (f", {json.loads(data).get('errcode')}" if status != 200 else "") + ")")
+
+
+def step_rooms(user, name, expect):
+    """Raum mit Namen name unter den Räumen von user (yes) bzw. nicht (no)."""
+    mx = f"https://{host('matrix')}/_matrix/client/v3"
+    b = matrix(token(user))
+    names = {}
+    for room in b.json("GET", f"{mx}/joined_rooms")["joined_rooms"]:
+        status, _, data = b.request("GET", f"{mx}/rooms/{urllib.parse.quote(room)}/state/m.room.name/")
+        names[room] = json.loads(data).get("name") if status == 200 else None
+    found = [r for r, n in names.items() if n == name]
+    if (expect == "yes") != bool(found):
+        fail(f"{user}: Raum „{name}“ {'fehlt' if expect == 'yes' else 'noch da'}; Räume: {sorted(names.values(), key=str)}")
+    if found:
+        room = found[0]
+        power = b.json("GET", f"{mx}/rooms/{urllib.parse.quote(room)}/state/m.room.power_levels/")
+        enc = b.request("GET", f"{mx}/rooms/{urllib.parse.quote(room)}/state/m.room.encryption/")[0]
+        if power.get("invite") != 100 or power.get("users_default") != 0:
+            fail(f"Raum {room}: Stufen {power}")
+        print(f"OK {user}: im Raum „{name}“ ({room}), verschlüsselt: {'ja' if enc == 200 else 'nein'}, "
+              f"Einladen nur Stufe 100 (Systemkonto)")
+    else:
+        print(f"OK {user}: nicht (mehr) im Raum „{name}“")
+
+
+def step_bot(token_file):
+    """Token aus havora-chat bot token: whoami, Raum anlegen, Nachricht senden (Client-API)."""
+    t = Path(token_file).read_text().strip()
+    mx = f"https://{host('matrix')}/_matrix/client/v3"
+    b = matrix(t)
+    who = b.json("GET", f"{mx}/account/whoami")
+    room = b.json("POST", f"{mx}/createRoom", {"name": "Bot E2E", "preset": "private_chat"})["room_id"]
+    b.json("PUT", f"{mx}/rooms/{urllib.parse.quote(room)}/send/m.room.message/{secrets.token_hex(6)}",
+           {"msgtype": "m.notice", "body": "Benachrichtigung aus dem E2E"})
+    print(f"OK Bot-Token: {who['user_id']} Gerät {who.get('device_id')}, Raum angelegt, Nachricht gesendet")
+
+
+def step_bot_invalid(token_file):
+    t = Path(token_file).read_text().strip()
+    status, _, data = matrix(t).request("GET", f"https://{host('matrix')}/_matrix/client/v3/account/whoami")
+    if status == 200:
+        fail("Bot-Token gilt noch")
+    print(f"OK Bot-Token ungültig (HTTP {status} {json.loads(data).get('errcode')})")
+
+
 def main():
     if len(sys.argv) < 2:
         fail("Schritt fehlt")
     step, args = sys.argv[1], sys.argv[2:]
     steps = {"element": step_element, "login": step_login, "profile": step_profile, "chat": step_chat,
              "federation-off": step_federation_off, "federation": step_federation, "call": step_call,
-             "tcp": step_tcp}
+             "tcp": step_tcp, "aduser": step_aduser, "denied": step_denied, "login-conflict": step_login_conflict, "mfa-reset": step_mfa_reset,
+             "whoami": step_whoami, "rooms": step_rooms, "bot": step_bot, "bot-invalid": step_bot_invalid}
     if step not in steps:
         fail(f"unbekannter Schritt {step}")
     steps[step](*args)
