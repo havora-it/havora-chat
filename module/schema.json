@@ -1,5 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "chat_ad_group": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\"\\[\\]:;|=+*?<>/\\\\,#]+$", "description": "Name einer AD-Gruppe (sAMAccountName)"}
+  },
   "properties": {
     "chat": {
       "type": "object",
@@ -7,6 +10,27 @@
       "default": {},
       "description": "Chat und Anrufe (havora-chat, ADR 0008): Matrix Synapse mit MAS, Element Web unter chat.<domain>, Anrufe mit Element Call über LiveKit. Adressen @name:<domain.primary>; matrix, chat, account und call übersteuerbar mit domain.hostnames. Anmeldung nur per SSO über Authelia (2FA Pflicht).",
       "properties": {
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Wer den Chat nutzen darf: AD-Gruppen, auch verschachtelt. Fehlende Gruppen legt der Abgleich (havora-chat-sync.timer) leer im AD an",
+          "properties": {
+            "user_groups": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/chat_ad_group"}, "default": ["havora-chat-users"], "description": "Mitglieder dürfen sich am Chat anmelden, Authelia weist alle anderen ab. Nicht jedes AD-Konto ist ein Mitarbeiter: Konten außerhalb dieser Gruppen bekommen kein Matrix-Konto, bestehende werden gesperrt"},
+            "bot_groups": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/chat_ad_group"}, "default": ["havora-chat-bots"], "description": "Dienstkonten und Bots (z. B. Benachrichtigungen von Havora-Anwendungen): Matrix-Konto ohne Anmeldung per SSO, Zugang nur per Token (havora-chat bot token)"}
+          }
+        },
+        "rooms": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Chaträume aus AD-Gruppen: Jede Gruppe mit dem Präfix wird ein Raum (Name aus der Beschreibung der Gruppe); ihre Mitglieder (auch verschachtelt) mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird entfernt",
+          "properties": {
+            "enabled": {"type": "boolean", "default": true, "description": "Räume aus AD-Gruppen abgleichen"},
+            "group_prefix": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "default": "havora-room-", "description": "Präfix der AD-Gruppen (sAMAccountName), die Räume werden"},
+            "encrypted": {"type": "boolean", "default": true, "description": "Neue Räume Ende-zu-Ende-verschlüsselt (wie private Räume in Element); gilt nur beim Anlegen"}
+          }
+        },
         "federation": {
           "type": "object",
           "additionalProperties": false,

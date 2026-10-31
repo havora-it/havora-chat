@@ -33,7 +33,9 @@ CONFIG = {
              "sender": "Havora <noreply@muster.de>"},
     "chat": {"federation": {"mode": "off", "allowlist": [], "limit_remote_rooms": 1.0},
              "call": {"udp_port": 7882, "tcp_port": 7881}, "max_upload_size": "100M",
-             "remote_media_lifetime": "90d", "brand": "Chat", "language": "de", "log_level": "warning"},
+             "remote_media_lifetime": "90d", "brand": "Chat", "language": "de", "log_level": "warning",
+             "access": {"user_groups": ["havora-chat-users", "Geschäftsführung"], "bot_groups": ["havora-chat-bots"]},
+             "rooms": {"enabled": True, "group_prefix": "havora-room-", "encrypted": True}},
 }
 RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
          "MemoryMax=", "HealthCmd=")
@@ -64,7 +66,7 @@ def env(directory, config):
         return f"{config['domain']['hostnames'].get(name, name)}.{config['domain']['primary']}"
 
     def database(name=None):
-        assert name in META["databases"]
+        assert name in [d if isinstance(d, str) else d["name"] for d in META["databases"]]
         return {"name": name, "user": name, "secret": f"db_{name}", "host": "127.0.0.1", "port": 5432,
                 "password": f"geheim-db_{name}"}
 
@@ -115,8 +117,12 @@ def test_module_contract():
     for entry in META["files"]:
         if "secret(" in (MODULE / "templates" / entry["template"]).read_text() or \
                 "database(" in (MODULE / "templates" / entry["template"]).read_text():
-            assert entry["mode"] == "0600" and entry["owner"] == "hv-chat", entry["template"]
-    assert os.access(MODULE / "bin/status", os.X_OK)
+            # Abgleich mit dem AD läuft als root: seine Datei gehört root
+            owner = "root" if entry["template"] == "ad-sync.json.j2" else "hv-chat"
+            assert entry["mode"] == "0600" and entry.get("owner", "root") == owner, entry["template"]
+    assert os.access(MODULE / "bin/status", os.X_OK) and os.access(MODULE / "bin/ad-sync", os.X_OK)
+    assert META["enable"] == ["havora-chat-sync.timer"]
+    assert {"name": "mas_admin_client", "type": "token"} in META["secrets"]
 
 
 def test_oidc_client_matches_mas_provider():
@@ -131,8 +137,55 @@ def test_oidc_client_matches_mas_provider():
     assert provider["client_secret"] == "geheim-oidc_matrix" and provider["fetch_userinfo"] is True
     claims = provider["claims_imports"]
     assert claims["skip_confirmation"] is True and claims["localpart"]["action"] == "require"
-    # Die Vorlagen von MAS bleiben unberührt (raw)
-    assert claims["localpart"]["template"] == "{{ user.preferred_username | lower }}"
+    assert claims["localpart"]["on_conflict"] == "fail"
+    # Zugang nur für chat.access.user_groups (Authelia), Erstellzeit des AD-Kontos
+    assert client["allowed_groups"] == "config.chat.access.user_groups"
+    assert client["scopes"] == ["openid", "profile", "email", "groups", "havora_ad"]
+    assert provider["scope"] == "openid profile email groups havora_ad"
+
+
+def mas_template(text, **user):
+    """Vorlage von MAS mit Jinja2 statt minijinja (gleiche Syntax für if, in, map, lower)."""
+    return jinja2.Environment().from_string(text).render(user=user)
+
+
+def test_mas_subject_bound_to_ad_account():
+    claims = yaml.safe_load(render("mas.yaml.j2"))["upstream_oauth2"]["providers"][0]["claims_imports"]
+    subject = claims["subject"]["template"]
+    assert mas_template(subject, preferred_username="Anna.Muster", havora_ad_created="20261031120000.0Z") == \
+        "anna.muster:20261031120000.0Z"
+    # Ohne Claim (havora-identity zu alt) leer: MAS weist die Anmeldung ab
+    assert mas_template(subject, preferred_username="anna") == ""
+
+
+def test_mas_localpart_only_for_chat_users():
+    claims = yaml.safe_load(render("mas.yaml.j2"))["upstream_oauth2"]["providers"][0]["claims_imports"]
+    tpl = claims["localpart"]["template"]
+    assert "{{" not in tpl.split("%}")[0], "Gruppen stehen als Literale in der Vorlage"
+    assert mas_template(tpl, preferred_username="Anna", groups=["Domain Users", "havora-chat-users"]) == "anna"
+    # Groß- und Kleinschreibung wie im AD egal, auch Umlaute
+    assert mas_template(tpl, preferred_username="Chef", groups=["GESCHÄFTSFÜHRUNG"]) == "chef"
+    assert mas_template(tpl, preferred_username="bert", groups=["Domain Users", "havora-chat-bots"]) == ""
+    assert mas_template(tpl, preferred_username="bert", groups=[]) == ""
+
+
+def test_mas_admin_api_and_client():
+    mas = yaml.safe_load(render("mas.yaml.j2"))
+    admin = next(listener for listener in mas["http"]["listeners"] if listener["name"] == "admin")
+    assert admin["resources"] == [{"name": "adminapi"}] and admin["binds"] == [{"address": "0.0.0.0:8087"}]
+    web = next(listener for listener in mas["http"]["listeners"] if listener["name"] == "web")
+    assert "adminapi" not in [r["name"] for r in web["resources"]]
+    (client,) = mas["clients"]
+    assert client["client_id"] == "01K8HAVRA0CHAT0SYNC0000000" and client["client_auth_method"] == "client_secret_basic"
+    assert client["client_secret"] == "geheim-mas_admin_client"
+    assert mas["policy"]["data"]["admin_clients"] == ["01K8HAVRA0CHAT0SYNC0000000"]
+    assert mas["policy"]["data"]["registration"]["banned_usernames"]["literals"] == ["havora-system"]
+    sync = json.loads(render("ad-sync.json.j2"))
+    assert sync["client_id"] == client["client_id"] and sync["client_secret"] == "geheim-mas_admin_client"
+    assert sync["provider_id"] == ULID and sync["base_dn"] == "DC=ad,DC=muster,DC=de"
+    assert sync["user_groups"] == ["havora-chat-users", "Geschäftsführung"]
+    assert sync["mas_admin"] == "http://127.0.0.1:8087" and sync["matrix_url"] == "https://matrix.muster.de"
+    assert sync["rooms"]["group_prefix"] == "havora-room-"
 
 
 def test_mas_no_passwords_db_and_secrets():
@@ -263,6 +316,9 @@ def test_quadlet_rules(name):
     assert all(p.startswith("127.0.0.1:") for p in ports)
     if name == "havora-chat-livekit":
         assert c["Network"] == "host" and not ports
+    elif name == "havora-chat-mas":
+        # 8087: Admin-API nur für havora-chat-sync
+        assert ports == ["127.0.0.1:8085:8085/tcp", "127.0.0.1:8087:8087/tcp"]
     else:
         assert len(ports) == 1
 
@@ -304,6 +360,14 @@ def test_schema():
     assert list(v.iter_errors({"federation": {"mode": "maybe"}}))
     assert list(v.iter_errors({"call": {"udp_port": 80}}))
     assert chat["properties"]["federation"]["properties"]["mode"]["default"] == "off"
+    v = jsonschema.Draft202012Validator({**chat, "$defs": {**defs, **SCHEMA["$defs"]}})
+    assert chat["properties"]["access"]["properties"]["user_groups"]["default"] == ["havora-chat-users"]
+    assert chat["properties"]["access"]["properties"]["bot_groups"]["default"] == ["havora-chat-bots"]
+    assert not list(v.iter_errors({"access": {"user_groups": ["Mitarbeiter", "Chef & Co"], "bot_groups": []}}))
+    assert list(v.iter_errors({"access": {"user_groups": []}}))
+    assert list(v.iter_errors({"access": {"user_groups": ["a,b"]}}))
+    assert not list(v.iter_errors({"rooms": {"group_prefix": "chat-", "enabled": False}}))
+    assert list(v.iter_errors({"rooms": {"group_prefix": "chat raum"}}))
 
 
 def test_notices():
@@ -323,4 +387,4 @@ def test_status_services_down(tmp_path):
                          env=dict(os.environ, HAVORA_HOME=str(tmp_path), HAVORA_CHAT_PROXY_PORT="1",
                                   HAVORA_CHAT_PROXY_TLS="0")).stdout
     names = re.findall(r'^\d "([^"]+)"', out, re.MULTILINE)
-    assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation"]
+    assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation", "Chat-Abgleich"]
