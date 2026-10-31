@@ -191,6 +191,13 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - pgvector (Test-Modul vectortest).
 - Föderation, Element Call, nmap, Neustart: Status grün, Abgleich und Raum weiter vorhanden.
 
+**VM-Test 0.3.1** (VM 9291, 2026-10-31, Lauf 3) ✅ 133 Prüfungen, 0 Fehler (havora-core 0.14.0 aus dem Branch). Neu geprüft:
+- Anzeigename und Mail im AD geändert (`samba-tool user rename`): Synapse-Profil, Mail in MAS und Threepid in Synapse nachgezogen, nächster Abgleich ändert nichts, nach dem Neustart unverändert.
+- Hand-Tokens: Standard 365 Tage, `--days 0` unbegrenzt, `--days 20` → WARN „Chat-Bot-Tokens“, nach `revoke` wieder OK.
+- Modul-Bot (Test-Modul `bottest`): Konto ohne AD, `token.json` 0600/0700 bei `hv-bottest`, Anmeldung und Nachricht; Erneuerung mit simulierter Zeit (+61 Tage, `HAVORA_CHAT_SYNC_NOW`): neue Datei, neues und voriges Token gültig; nach dem Neustart gültig.
+- Nutzer aus der Antwortdatei (`admin.test`): aufgenommen, vorab angelegt; vom Admin herausgenommen → gesperrt und nicht wieder aufgenommen.
+- Lauf 1 und 2 fanden je einen Wettlauf beim ersten Abgleich nach `apply` (MAS bzw. Synapse starteten gerade neu): behoben mit Wiederholung nach einer Minute (Dienst) bzw. bis zu drei Versuchen für Modul-Bots.
+
 **Speicher** (MemoryCurrent der Units; Server gesamt inkl. ARC):
 
 | Zeitpunkt | Synapse | MAS | Element Web | LiveKit | lk-jwt | PostgreSQL | Server belegt | ARC |
