@@ -2,7 +2,7 @@
 {%- set chat = config.chat -%}
 {%- set fed = chat.federation -%}
 {%- set db = database('synapse') -%}
-{%- set relay = smtp(name='Chat') -%}
+{%- set relay = smtp() -%}
 # Von havora verwaltet (Modul chat) – nicht von Hand ändern.
 server_name: {{ config.domain.primary | tojson }}
 public_baseurl: "https://{{ hostname('matrix') }}/"

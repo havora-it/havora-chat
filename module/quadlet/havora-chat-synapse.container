@@ -15,6 +15,10 @@ ContainerName=havora-chat-synapse
 # PostgreSQL (havora-db) und MAS erreicht der Container auf 127.0.0.1 des
 # Hosts: 169.254.1.3 (pasta --map-host-loopback)
 Network=pasta:--map-host-loopback,169.254.1.3
+{% if smtp_local() %}
+# Mail über Stalwart (havora-mail) auf 127.0.0.1 des Hosts
+AddHost={{ hostname('mail') }}:169.254.1.3
+{% endif %}
 PublishPort=127.0.0.1:8008:8008/tcp
 # Als root im Container (= hv-chat auf dem Host, ohne Capabilities): So
 # gehören Synapse die Datasets und die Konfiguration von hv-chat

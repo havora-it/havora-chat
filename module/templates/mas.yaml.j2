@@ -1,6 +1,6 @@
 {#- Matrix Authentication Service (havora-chat-mas). Enthält Secrets (0600 hv-chat). -#}
 {%- set db = database('mas') -%}
-{%- set relay = smtp(name='Chat') -%}
+{%- set relay = smtp() -%}
 {%- set client = oidc_clients | selectattr('id', 'equalto', 'matrix') | first -%}
 # Von havora verwaltet (Modul chat) – nicht von Hand ändern.
 http:
