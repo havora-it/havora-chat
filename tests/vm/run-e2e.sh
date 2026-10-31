@@ -63,7 +63,10 @@ for c in json.load(sys.stdin)["containers"]:
 	done
 	[ "$(wc -l <"$out-containers.txt")" -eq "$(echo $2 | wc -w)" ]
 }
-status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"; }
+status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'"; }
+# Ausdruck des Wiederherstellungsschlüssels (havora-core >= 0.12.0) macht
+# der Test nicht: Diese WARN zählt hier nicht
+recovery='"Havora Wiederherstellung"'
 memory() {
 	sut "for u in synapse mas element-web livekit lk-jwt; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-chat@ show -P MemoryCurrent havora-chat-\$u.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher postgres: \$((\$(systemctl --user -M hv-db@ show -P MemoryCurrent havora-db-postgres.service 2>/dev/null || echo 0) / 1048576)) MiB
@@ -143,7 +146,7 @@ check "Container: read-only, keine Capabilities, Speichergrenzen" sut "export XD
 # cgroup und scheitert bei podman exec)
 check "Datenbanken: Rolle synapse kommt in synapse, nicht in mas" sut "pw=\$(cat /var/lib/havora/secrets/db_synapse); systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec -e PGPASSWORD=\$pw havora-db-postgres psql -h 127.0.0.1 -U synapse -d synapse -Atc 'select 1' | grep -qx 1 && systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec -e PGPASSWORD=\$pw havora-db-postgres psql -h 127.0.0.1 -U synapse -d mas -c 'select 1' 2>&1 | tee /dev/stderr | grep -q 'permission denied for database'"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
-check "Status ohne WARN/CRIT (Chat, Anrufe, Datenbank)" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
+check "Status ohne WARN/CRIT (Chat, Anrufe, Datenbank)" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Speicher nach dem Start" memory "nach Start"
@@ -182,7 +185,7 @@ check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get 
 check "PostgreSQL und Chat nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-db@ is-active -q havora-db-postgres.service && for u in synapse mas element-web livekit lk-jwt; do systemctl --user -M hv-chat@ is-active -q havora-chat-\$u.service || exit 1; done; do sleep 5; done'"
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
 check "Chat-Container healthy nach Neustart" healthy chat "synapse mas element-web livekit lk-jwt"
-check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
+check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' | grep -v '$recovery'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '; exit 1"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-bert && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
