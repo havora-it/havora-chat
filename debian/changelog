@@ -1,3 +1,31 @@
+havora-chat (0.2.0) unstable; urgency=medium
+
+  * Zugang nur über AD-Gruppen (Entscheidung 2026-10-31): chatten darf,
+    wer in chat.access.user_groups ist (Standard havora-chat-users, auch
+    verschachtelt). Authelia weist alle anderen ab (allowed_groups,
+    havora-core >= 0.13.0), MAS legt für sie kein Konto an.
+  * Bindung an genau ein AD-Konto: Subject in MAS ist
+    <nutzername>:<whenCreated> (Claim havora_ad_created von
+    havora-identity >= 0.9.0). Ein gleichnamig neu angelegtes AD-Konto
+    bekommt nie das alte Matrix-Konto; der Name bleibt belegt, havora
+    status warnt. Verknüpfungen aus 0.1.0 stellt der Abgleich um.
+  * Abgleich mit dem AD (bin/ad-sync, havora-chat-sync.timer alle 15 min,
+    havora-chat sync): AD-Konto deaktiviert, abgelaufen, gelöscht oder
+    nicht mehr in der Gruppe sperrt das Matrix-Konto (lock, umkehrbar) und
+    beendet alle Sitzungen; wieder aktiv entsperrt es. Konten vorab
+    anlegen, bevor sich jemand angemeldet hat. Fehlende Gruppen legt er im
+    AD an.
+  * Räume aus AD-Gruppen (chat.rooms, Präfix havora-room-): Raum des
+    Systemkontos havora-system, Name aus der Beschreibung der Gruppe,
+    Mitglieder hinein, wer die Gruppe verlässt, wird entfernt.
+  * Bots und Dienstkonten (chat.access.bot_groups, Standard
+    havora-chat-bots): Zugang nur per Token, havora-chat bot token|list|
+    revoke (persönliche Sitzung in MAS mit eigenem Gerät).
+  * Admin-API von MAS nur auf 127.0.0.1:8087 für den Abgleich.
+  * havora status: „Chat-Abgleich“.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 18:00:00 +0100
+
 havora-chat (0.1.0) unstable; urgency=medium
 
   * Erste Fassung (ADR 0008): Synapse 1.164 mit Matrix Authentication

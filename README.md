@@ -4,10 +4,11 @@ Repo `freehold-chat` (interner Codename, siehe `freehold-docs/architektur/repos.
 
 Chat und Anrufe von Havora Workspace, Basismodul `chat` für `havora` (ADR 0008). Grundlage sind Matrix Synapse mit dem Matrix Authentication Service (MAS), Element Web und Element Call über LiveKit mit lk-jwt-service, alle unverändert aus `freehold-images` (`havora-chat/synapse`, `mas`, `element-web`, `livekit`, `lk-jwt`, dazu `busybox` nur für Healthchecks). „Matrix“, „Element“ und „LiveKit“ sind Marken ihrer Inhaber; havora-chat ist von keinem davon.
 
-Stand 0.1.0:
+Stand 0.2.0:
 - Synapse, MAS, Element Web und lk-jwt-service laufen rootless beim Dienstnutzer `hv-chat`, nur auf `127.0.0.1` hinter havora-proxy. LiveKit ist Edge-Dienst mit `Network=host`; öffentlich sind nur UDP 7882 und TCP 7881.
 - Matrix-Adressen `@name:<domain>`; Adressen `matrix.<domain>` (Synapse), `chat.<domain>` (Element Web), `account.<domain>` (MAS: Anmeldung, Konto, Geräte), `call.<domain>` (Anrufe), alle mit `domain.hostnames` übersteuerbar. `.well-known/matrix/*` unter der Hauptdomain (havora-proxy ≥ 0.5.0).
-- Anmeldung nur per SSO: Element → MAS → Authelia (havora-identity, 2FA Pflicht). Matrix kennt keine Passwörter; Konten entstehen bei der ersten Anmeldung aus dem AD (Nutzername, Anzeigename, Mail), ohne Rückfrage.
+- Anmeldung nur per SSO: Element → MAS → Authelia (havora-identity, 2FA Pflicht). Matrix kennt keine Passwörter; Konten entstehen aus dem AD (Nutzername, Anzeigename, Mail), ohne Rückfrage.
+- **Zugang nur über AD-Gruppen** (ab 0.2.0): Chatten darf nur, wer in `chat.access.user_groups` ist (Standard `havora-chat-users`, auch verschachtelt); Bots bzw. Dienstkonten in `chat.access.bot_groups` (Standard `havora-chat-bots`) nur per Token. Jedes Matrix-Konto hängt an genau einem AD-Konto; ein neues Konto mit altem Namen bekommt nie die alten Chats. Ein Abgleich alle 15 min sperrt und entsperrt Konten nach dem AD, legt sie vorab an und macht AD-Gruppen `havora-room-*` zu Räumen (Abschnitt „Zugang, Lebenszyklus, Räume, Bots“).
 - Datenbanken `synapse` und `mas` im gemeinsamen PostgreSQL von havora-db (module.yaml `databases`, havora-core ≥ 0.12.1).
 - Föderation nach `chat.federation.mode`, Standard `off`.
 
@@ -21,12 +22,15 @@ Stand 0.1.0:
 | Konfiguration mit Secrets (0600 `hv-chat`) | `synapse.yaml`, `mas.yaml`, `livekit.yaml`, `lk-jwt.env` |
 | Konfiguration ohne Secrets | `synapse-log.yaml`, `element.json`, `status.env` |
 | Datenbanken `synapse`, `mas` mit Rollen und Passwörtern `db_synapse`, `db_mas` | havora-db |
-| OIDC-Client `matrix` bei Authelia (vertraulich, PKCE, 2FA) | Konfiguration von havora-identity |
+| OIDC-Client `matrix` bei Authelia (vertraulich, PKCE, 2FA, nur `chat.access.user_groups`, Scope `havora_ad`) | Konfiguration von havora-identity |
+| Abgleich mit dem AD: Einstellungen und Secret des Admin-Clients bei MAS (0600 root) | `/etc/havora/chat-sync.json` |
+| Timer des Abgleichs (alle 15 min, erster Lauf 2 min nach `apply`), Ergebnis | `havora-chat-sync.timer`, `/var/lib/havora-chat/sync.json` |
+| AD-Gruppen `havora-chat-users`, `havora-chat-bots` (leer, falls sie fehlen) | Samba AD (`CN=Users`) |
 | Routen bei havora-proxy | `/etc/havora/proxy.d/chat.caddy`, `/etc/havora/proxy.d/apex/chat.caddy` |
 | Firewall: UDP 7882, TCP 7881 öffentlich | `/etc/havora/firewall.d/50-chat.nft` |
 | Quadlets | `/etc/containers/systemd/users/<UID>/havora-chat-{synapse,mas,element-web,livekit,lk-jwt}.container` |
-| Dienste in `havora status`: „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“, „Chat-Föderation“ | `module/bin/status` |
-| Befehl `havora-chat` (Föderation schalten) | `/usr/sbin/havora-chat`, man `havora-chat(8)` |
+| Dienste in `havora status`: „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“, „Chat-Föderation“, „Chat-Abgleich“ | `module/bin/status` |
+| Befehl `havora-chat` (Föderation schalten, Abgleich, Bot-Tokens) | `/usr/sbin/havora-chat`, man `havora-chat(8)` |
 
 ## Aufbau
 
@@ -62,6 +66,13 @@ domain:
   primary: muster-stb.de
   hostnames: {chat: talk}        # optional: matrix, chat, account, call
 chat:
+  access:
+    user_groups: [havora-chat-users]   # wer chatten darf (AD-Gruppen, auch verschachtelt)
+    bot_groups: [havora-chat-bots]     # Bots und Dienstkonten, nur per Token
+  rooms:
+    enabled: true
+    group_prefix: havora-room-   # AD-Gruppen mit diesem Präfix werden Räume
+    encrypted: true              # neue Räume Ende-zu-Ende-verschlüsselt
   federation:
     mode: off                    # off (Standard) | allowlist | open
     allowlist: [partner.de]      # nur mit allowlist
@@ -92,6 +103,28 @@ smtp: {...}                      # gemeinsames Relay: Benachrichtigungen über u
   - `client`: `{"m.homeserver": {"base_url": "https://matrix.<domain>"}, "org.matrix.msc4143.rtc_foci": [{"type": "livekit", "livekit_service_url": "https://call.<domain>/livekit/jwt"}]}`
 
   Element Web findet den Server trotzdem (fest eingestellt), ebenso Anrufe (lk-jwt-service fragt havora-proxy auf dem Server selbst); nur Apps, die mit `<domain>` statt `matrix.<domain>` starten, und die Föderation brauchen die Dateien.
+
+## Zugang, Lebenszyklus, Räume, Bots
+
+Entscheidungen Thorsten 2026-10-31. Das AD ist die einzige Quelle; nicht jedes AD-Konto ist ein echter Mitarbeiter.
+
+**Zugang in zwei Stufen:**
+1. **Authelia** (havora-identity ≥ 0.9.0, `allowed_groups` im Modulvertrag, havora-core ≥ 0.13.0): Der Client `matrix` hat eine eigene Policy mit `deny` als Standard und 2FA nur für Mitglieder von `chat.access.user_groups`. Gruppen werden verschachtelt aufgelöst (LDAP_MATCHING_RULE_IN_CHAIN). Andere bekommen `access_denied`, MAS sieht sie nie.
+2. **MAS**: Die Vorlage des Localparts liefert nur für Mitglieder dieser Gruppen (Claim `groups`) einen Namen, sonst legt MAS kein Konto an.
+
+**Bindung an genau ein AD-Konto:** Authelias `sub` hängt am Nutzernamen; ein gelöschtes und gleichnamig neu angelegtes AD-Konto bekäme dasselbe `sub` und damit die alten Chats. Das Subject der Verknüpfung in MAS ist deshalb `<nutzername>:<whenCreated>` (`claims_imports.subject`, Claim `havora_ad_created` aus dem Scope `havora_ad` von havora-identity). `whenCreated` ist systemOnly und bleibt bei einer Umbenennung gleich. `objectGUID` wäre die erste Wahl, Authelia 4.39 liefert ihn aber nicht brauchbar (binär; zusätzliche LDAP-Attribute kennen nur Text, Zahl, Wahrheitswert). Fehlt der Claim, ist das Subject leer und die Anmeldung scheitert (nie Rückfall auf den Namen allein). Verknüpfungen aus 0.1.0 (Subject = `sub` von Authelia) stellt der Abgleich um.
+
+**Gleichnamige Konten:** Wird ein AD-Konto gelöscht, sperrt der Abgleich das Matrix-Konto. Ein neues AD-Konto mit dem alten Namen bekommt ein anderes Subject; `@name` ist aber belegt. Die Anmeldung endet bei MAS mit „User exists“ (`on_conflict: fail`), der Abgleich legt kein Konto an, und `havora status` warnt („Chat-Abgleich“, Name belegt). Der Admin entscheidet (offen, siehe unten): anderer AD-Name oder Lösung für das alte Konto.
+
+**Abgleich** (`module/bin/ad-sync`, `havora-chat-sync.timer` alle 15 min, sofort mit `havora-chat sync`, Probelauf `--dry-run`; als root): liest das AD über `havora-samba-exec` (ldbsearch, `memberOf` verschachtelt), MAS über seine Admin-API (eigener Listener `127.0.0.1:8087`, Client `01K8HAVRA0CHAT0SYNC0000000` mit `client_credentials`, `policy.data.admin_clients`), Synapse über `127.0.0.1:8008`. Protokoll im Journal (`journalctl -u havora-chat-sync`), Ergebnis in `/var/lib/havora-chat/sync.json`.
+- **Sperren:** AD-Konto deaktiviert, abgelaufen, gelöscht bzw. neu angelegt, oder nicht mehr in den Gruppen: MAS `lock` (umkehrbar, Räume und Verlauf bleiben; `deactivate` ließe den Nutzer alle Räume verlassen und ist nur über `reactivate` zurückzuholen) und alle Sitzungen beenden (Apps, Element, Anmeldung bei MAS, Tokens). Ein `lock` allein ließe die Sitzungen nach dem Entsperren wieder gelten.
+- **Entsperren:** wieder aktiv bzw. wieder in der Gruppe; nur Konten, die der Abgleich selbst gesperrt hat (eine Sperre durch den Admin in MAS bleibt). Danach meldet sich der Nutzer neu an.
+- **Vorab anlegen:** Mitglieder ohne Matrix-Konto bekommen es sofort (Name, Anzeigename, Mail aus dem AD, Verknüpfung mit dem Subject). Kollegen finden sie, Räume aus AD-Gruppen nehmen sie auf, und die erste Anmeldung landet im selben Konto.
+- **Schutz:** Liefert das AD keine Konten oder fehlt eine Gruppe aus `chat.access`, sperrt der Abgleich niemanden. Ungültige Matrix-Namen (Umlaute, nur Ziffern) überspringt er mit Warnung.
+
+**Räume aus AD-Gruppen** (`chat.rooms`): Jede Gruppe `havora-room-…` wird ein Raum des Systemkontos `@havora-system` (in MAS gesperrt für SSO-Namen, Admin für die Admin-API von Synapse; sein Token gilt nur für einen Lauf und wird danach widerrufen). Name aus der Beschreibung der Gruppe (sonst der Name ohne Präfix), Kennzeichen `org.havora.ad_group` mit der objectGUID der Gruppe (Umbenennen der Gruppe behält den Raum). Privat, nur auf Einladung, verschlüsselt (`chat.rooms.encrypted`), Verlauf für Mitglieder; Einladen, Entfernen und Raumeinstellungen nur mit Stufe 100 (Systemkonto), Anrufe für alle. Mitglieder der Gruppe (auch verschachtelt) mit Matrix-Konto kommen direkt hinein (Admin-API `join`, keine Einladung); wer die Gruppe verlässt, wird entfernt. Wer selbst geht, wird nicht wieder hineingezogen. Gesperrte Konten bleiben Mitglied. Eine gelöschte Gruppe lässt den Raum unverändert (Warnung im Protokoll).
+
+**Bots und Dienstkonten** (`chat.access.bot_groups`): AD-Konto in `havora-chat-bots`, Matrix-Konto legt der Abgleich an. Anmeldung nie per SSO (Authelia lässt sie nicht zum Client), sondern mit einem Token: `havora-chat bot token <name> [--days N] [--label TEXT]` legt eine persönliche Sitzung in MAS an (Scope Client-API und eigenes Gerät, Admin-API von MAS, kein interaktiver Schritt) und zeigt das Token einmal an; `bot list`, `bot revoke`. Sperrt der Abgleich den Bot, verfallen seine Tokens. Geprüft und verworfen: Kompatibilitäts-Token per `mas-cli manage issue-compatibility-token` (braucht `podman exec` in den Container, kein Ablauf, keine Bezeichnung) und Passwort-Anmeldung (Matrix ohne Passwörter).
 
 ## CrowdSec
 
@@ -126,6 +159,21 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - nmap von außen (IPv4 und IPv6, alle TCP-Ports): offen nur 80, 443, 7881. Keine CrowdSec-Sperre für den Nutzer.
 - Neustart: Entsperren über Tang, alle Container healthy, Status grün, `apply -n` leer, Anmeldung, Chat und Anruf-Token wieder.
 
+**VM-Test 0.2.0** (VM 9291, 2026-10-31, Lauf 4) ✅ 108 Prüfungen, 1 Fehler im Testablauf (Token von e2e-bert vor der Vorprüfung abgelaufen, MAS-Tokens gelten 5 min; danach korrigiert, in Lauf 3 bestanden). Geprüft:
+- Nicht-Mitglied abgewiesen (access_denied), auch e2e-bert vor der Aufnahme; MAS leer.
+- Mitglied direkt bzw. verschachtelt über e2e-team: Konto über die Vorlage von MAS, Subject `name:whenCreated`.
+- Konto vorab angelegt, SSO landet darin.
+- Raum aus `havora-room-projekt`: anlegen, hinzufügen, entfernen, wieder hinzufügen.
+- Bot-Token: Anmeldung, Nachricht; deaktiviert, dann ungültig.
+- Deaktivieren bzw. Gruppe verlassen: gesperrt, Sitzungen weg, Token ungültig. Aktivieren: entsperrt, SSO.
+- Löschen und gleichnamig neu anlegen:
+  - altes Konto bleibt gesperrt, kein neues Konto;
+  - WARN in `havora status`;
+  - Anmeldung scheitert an MAS;
+  - der zweite Faktor des alten Kontos ist zurückgesetzt (havora-identity mfa-guard).
+- pgvector (Test-Modul vectortest).
+- Föderation, Element Call, nmap, Neustart: Status grün, Abgleich und Raum weiter vorhanden.
+
 **Speicher** (MemoryCurrent der Units; Server gesamt inkl. ARC):
 
 | Zeitpunkt | Synapse | MAS | Element Web | LiveKit | lk-jwt | PostgreSQL | Server belegt | ARC |
@@ -140,8 +188,9 @@ Chat und Datenbank zusammen etwa 0,4–0,5 GB bei zwei Nutzern; mit Föderation 
 
 - **lk-jwt-service als Application Service** (MSC4195/MSC4502/MSC4512): prüft die Raummitgliedschaft und übernimmt verzögerte Abmeldungen; braucht experimentelle Schalter in Synapse. Bis dahin der eigenständige Modus: Jeder Nutzer dieses Servers bekommt ein Token für einen beliebigen Raumnamen.
 - **TURN** für Teilnehmer hinter sehr strengen Firewalls (UDP und TCP 7881 gesperrt): eingebauter TURN von LiveKit auf 443 geht nicht neben Caddy.
-- **Wer darf chatten:** derzeit jeder AD-Nutzer, der sich bei Authelia anmelden kann; eine Gruppe als Bedingung (wie `cloud.user_groups`) fehlt.
-- **Gleichnamige Konten:** Wird ein AD-Konto gelöscht und unter gleichem Namen neu angelegt, scheitert die Anmeldung (`on_conflict: fail`, neue `sub`); Übernahme des alten Matrix-Kontos ist eine Entscheidung.
+- **Gleichnamige Konten:** Der Name bleibt beim alten Konto, die Anmeldung des neuen scheitert mit Hinweis in `havora status`. Lösung offen: Localpart mit Zusatz (z. B. `@name-2`), Namen nach Löschen des alten Kontos freigeben (Matrix gibt Namen nie frei) oder Hinweis lassen.
+- **Anzeigename und Mail** übernimmt MAS nur beim Anlegen; Änderungen im AD gleicht der Abgleich noch nicht nach.
+- **2FA bei Authelia** hängt am Nutzernamen; havora-identity ≥ 0.9.0 setzt TOTP und WebAuthn eines gelöschten bzw. gleichnamig neu angelegten Kontos zurück (`mfa-guard`, alle 5 min; im E2E geprüft).
 - `synapse_auto_compressor` als Timer und Aufräumen alter Medien (ADR 0008), Messung mit `mode: open` (M4).
 - Element X und Element Call mit echtem Anruf zwischen zwei Geräten nicht geprüft (im E2E nur Token und Erreichbarkeit).
 - **LiveKit nach Neustart einmal hängen geblieben** (E2E-Lauf 6 von 7): Unit `activating`, Container aber `healthy` (Benachrichtigung von `Notify=healthy` offenbar verloren); in vier weiteren Neustarts nicht wieder aufgetreten. Beobachten; ggf. Fehlerbericht an Podman (5.4).

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Befehle für die Gegenseite werden bewusst lokal zusammengesetzt
-# shellcheck disable=SC2029,SC2086
+# shellcheck disable=SC2029,SC2086,SC1111
 # E2E havora-chat auf dem Proxmox der Sandbox (als root dort): frische VM
 # mit bashclub OS aus der ISO (16 GB RAM), Minimalausstattung (core, host,
 # firewall, crowdsec, identity, proxy, antivirus) plus havora-db und
@@ -48,6 +48,8 @@ wait_sut() {
 	return 1
 }
 pc() { sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh $*"; }
+# Prüfungen auf dem Server (SQL, Abgleich): tests/vm/chat-checks.sh
+cc() { sut "bash /root/e2e/chat-checks.sh $*"; }
 ext() { sut "ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py $*"; }
 loc() { sut "CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py $*"; }
 id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
@@ -94,7 +96,7 @@ nmap_extern() {
 
 if [ "${SKIP_SETUP:-}" = 1 ]; then
 	echo "== VM $vmid ($ip) aus einem früheren Lauf"
-	scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
+	scp $ssh_opts -q -r "$input"/* "root@$ip:/root/e2e/"
 	sut "cp /root/e2e/chat-e2e.py /root/"
 	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y --reinstall /root/e2e/*.deb"
 else
@@ -109,7 +111,7 @@ else
 	thp=$(infra "sudo tang-show-keys" | head -1)
 	disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 	sut "mkdir -p /root/e2e"
-	scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
+	scp $ssh_opts -q -r "$input"/* "root@$ip:/root/e2e/"
 	sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/chat-e2e.py /root/"
 	sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
 	check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
@@ -118,6 +120,7 @@ else
 	sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
 	check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
 	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+	check "Test-Modul vectortest (Datenbank mit pgvector)" sut "install -D -m 0644 /root/e2e/vectortest/module.yaml /usr/share/havora/modules/vectortest/module.yaml"
 fi
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
@@ -156,16 +159,80 @@ check "AD-Nutzer e2e-anna (Domain Admins), e2e-bert" id_e2e users
 check "TOTP für e2e-anna (Code per Mail)" id_e2e totp
 check "TOTP für e2e-bert (Code per Mail)" id_e2e totp-bert
 
+echo "== Zugang nur über AD-Gruppen"
+# Timer anhalten: Die ersten Anmeldungen sollen das Konto über die Vorlage
+# von MAS anlegen, nicht der Abgleich vorab
+sut "systemctl stop havora-chat-sync.timer"
+check "Abgleich legt havora-chat-users und havora-chat-bots an" sut "havora-chat sync && samba-tool group show havora-chat-users >/dev/null && samba-tool group show havora-chat-bots >/dev/null"
+check "Nicht-Mitglied e2e-nora (AD-Konto mit TOTP)" loc aduser e2e-nora
+check "e2e-nora: Authelia verweigert den Chat (access_denied)" ext denied e2e-nora
+check "e2e-bert vor der Aufnahme in die Gruppe: verweigert" ext denied e2e-bert
+check "e2e-anna direkt, e2e-bert über e2e-team verschachtelt in havora-chat-users" sut "samba-tool group addmembers havora-chat-users e2e-anna && samba-tool group add e2e-team >/dev/null && samba-tool group addmembers e2e-team e2e-bert && samba-tool group addmembers havora-chat-users e2e-team"
+check "Keine Matrix-Konten für Nicht-Mitglieder (MAS leer)" cc mas-users 0
+
 echo "== Chat"
 check "Element Web, .well-known, keine Passwort-Anmeldung (extern)" ext element
-check "e2e-anna: SSO wie Element Web mit TOTP (extern)" ext login e2e-anna
-check "e2e-bert: SSO wie Element Web mit TOTP (extern)" ext login e2e-bert
+check "e2e-anna: SSO wie Element Web mit TOTP (extern, Konto über die Vorlage von MAS)" ext login e2e-anna
+check "e2e-bert: SSO (Mitglied verschachtelt über e2e-team)" ext login e2e-bert
 check "Anzeigename aus dem AD" ext profile e2e-anna
 check "Zwei AD-Nutzer chatten in einem Raum (Nachricht kommt an)" ext chat
-check "Konten in MAS nur aus dem AD: 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 Passwörter" sut "systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec havora-db-postgres psql -U postgres -d mas -Atc 'select count(*) from users; select count(*) from upstream_oauth_links; select count(*) from user_passwords' | tr '\\n' ' ' | tee /dev/stderr | grep -qx '2 2 0 '"
+check "Konten in MAS nur aus dem AD: 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 Passwörter" cc mas-accounts "'2 2 0'"
+check "Verknüpfung an das AD-Konto gebunden: Subject Name:whenCreated" cc subjects
+check "Abgleich: nichts zu tun" cc sync "'neu 0, gesperrt 0, entsperrt 0, Konflikte 0'"
+
+echo "== Konten vorab, Räume aus AD-Gruppen"
+check "e2e-carl in havora-chat-users, noch nie angemeldet" loc aduser e2e-carl havora-chat-users
+check "Abgleich legt @e2e-carl vorab an" cc sync "'Konto @e2e-carl für AD-Konto e2e-carl vorab angelegt'"
+check "e2e-carl: SSO landet im vorab angelegten Konto" ext login e2e-carl
+check "Kein zweites Konto für e2e-carl (3 Nutzer: anna, bert, carl)" cc mas-users 3
+check "Raum-Gruppe havora-room-projekt (Projekt Alpha) mit e2e-anna und e2e-carl" sut "samba-tool group add havora-room-projekt --description='Projekt Alpha' >/dev/null && samba-tool group addmembers havora-room-projekt e2e-anna,e2e-carl"
+check "Abgleich legt den Raum an und fügt hinzu" cc sync "'Raum „Projekt Alpha“ für die AD-Gruppe havora-room-projekt angelegt'"
+check "e2e-anna im Raum Projekt Alpha (verschlüsselt, nur das Systemkonto lädt ein)" ext rooms e2e-anna "'Projekt Alpha'" yes
+check "e2e-carl Mitglied in Synapse" cc member e2e-carl join
+check "e2e-anna aus der Gruppe: Abgleich entfernt sie" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-room-projekt e2e-anna' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync '@e2e-anna:$domain entfernt'\""
+check "e2e-anna nicht mehr im Raum Projekt Alpha" ext rooms e2e-anna "'Projekt Alpha'" no
+check "e2e-anna wieder in der Gruppe: wieder im Raum" sh -c "ssh $ssh_opts root@$ip 'samba-tool group addmembers havora-room-projekt e2e-anna && havora-chat sync >/dev/null' && ssh $ssh_opts root@$ip \"cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
+
+echo "== Bots"
+check "Bot-Konto e2e-bot in havora-chat-bots (ohne TOTP)" sut "samba-tool user add e2e-bot --random-password >/dev/null && samba-tool group addmembers havora-chat-bots e2e-bot"
+check "havora-chat bot token e2e-bot" sut "havora-chat bot token e2e-bot --label E2E >/tmp/bot.txt; rc=\$?; grep -v '^Token:' /tmp/bot.txt; sed -n 's/^Token: *//p' /tmp/bot.txt >/root/bot-token; chmod 600 /root/bot-token; test \$rc = 0 && test -s /root/bot-token && grep -q '@e2e-bot:$domain' /tmp/bot.txt"
+check "Bot meldet sich mit dem Token an, legt Raum an, sendet (extern)" ext bot /root/bot-token
+check "havora-chat bot list: 1 Token" sut "havora-chat bot list e2e-bot | tee /dev/stderr | grep -q '1 aktive'"
+check "Kein Bot-Token für Nutzer (e2e-anna)" sut "! havora-chat bot token e2e-anna 2>&1 | tee /dev/stderr | grep -q '^Token:'"
+
+echo "== Lebenszyklus: deaktivieren, aktivieren, Gruppe verlassen"
+check "e2e-bert: frisch angemeldet, Token gültig" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-bert && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py whoami e2e-bert ok'"
+check "AD-Konto e2e-bert deaktiviert: Abgleich sperrt, beendet Sitzungen" sh -c "ssh $ssh_opts root@$ip 'samba-tool user disable e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @e2e-bert: AD-Konto deaktiviert'\" && ssh $ssh_opts root@$ip 'grep Sitzung /tmp/sync.log'"
+check "@e2e-bert in MAS gesperrt (lock, nicht deaktiviert)" cc locked e2e-bert t
+check "e2e-bert: Token ungültig" ext whoami e2e-bert invalid
+check "AD-Konto e2e-bert aktiviert: Abgleich entsperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool user enable e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'entsperrt @e2e-bert'\""
+check "@e2e-bert entsperrt" cc locked e2e-bert f
+check "e2e-bert: wieder SSO, Token gültig" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-bert && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py whoami e2e-bert ok'"
+check "e2e-team aus havora-chat-users: e2e-bert gesperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-chat-users e2e-team' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @e2e-bert: nicht mehr in'\""
+check "e2e-bert: Token ungültig, SSO verweigert" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py whoami e2e-bert invalid && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py denied e2e-bert'"
+check "e2e-team wieder in havora-chat-users: entsperrt, SSO" sh -c "ssh $ssh_opts root@$ip 'samba-tool group addmembers havora-chat-users e2e-team' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'entsperrt @e2e-bert'\" && ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-bert'"
+check "Bot-Konto deaktiviert: Bot-Token ungültig" sh -c "ssh $ssh_opts root@$ip 'samba-tool user disable e2e-bot && havora-chat sync >/dev/null; cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py bot-invalid /root/bot-token'"
+
+echo "== Nie Übernahme durch Namensgleichheit"
+check "AD-Konto e2e-bert gelöscht: Abgleich sperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool user delete e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @e2e-bert: AD-Konto gelöscht'\""
+check "Neues AD-Konto e2e-bert (gleicher Name, neues Passwort) in e2e-team" loc aduser e2e-bert e2e-team
+check "havora-identity: zweiter Faktor des alten e2e-bert zurückgesetzt (mfa-guard)" sut "systemctl start havora-identity-mfa-guard.service && journalctl -q -u havora-identity-mfa-guard.service | tee /dev/stderr | grep -Eq 'e2e-bert: AD-Konto (neu angelegt|gelöscht)'"
+check "Altes TOTP-Gerät gilt für das neue e2e-bert nicht" loc mfa-reset e2e-bert
+check "Neues e2e-bert richtet eigenes TOTP ein" loc aduser e2e-bert
+check "Abgleich: Name belegt, kein neues Konto" cc sync "'gehört einem anderen (älteren) Konto'"
+check "Altes @e2e-bert bleibt gesperrt, nur die alte Verknüpfung" cc conflict e2e-bert
+check "Status: WARN Chat-Abgleich nennt @e2e-bert" sut "/usr/lib/check_mk_agent/local/havora | grep 'Chat-Abgleich' | tee /dev/stderr | grep -q '^1 .*@e2e-bert'"
+check "Neues e2e-bert: Anmeldung scheitert an MAS, sieht die alten Räume nie" ext login-conflict e2e-bert
+check "Neues AD-Konto wieder gelöscht: kein Konflikt mehr" sh -c "ssh $ssh_opts root@$ip 'samba-tool user delete e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konflikte 0'\""
+
+echo "== pgvector"
+check "Datenbank vectortest mit vector, Rolle ohne Superuser nutzt sie" cc vector
+sut "systemctl start havora-chat-sync.timer"
 check "Mail-Benachrichtigung über SMTP eingerichtet (Synapse)" sut "grep -q 'smtp_host: \"10.77.0.1\"' /srv/hv/chat/synapse.yaml"
 
 echo "== Föderation (havora-chat federation)"
+# Tokens von MAS gelten 5 min: frisch anmelden
+check "e2e-anna neu angemeldet, Raum mit e2e-carl" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py login e2e-anna && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py chat e2e-carl'"
 check "Föderation off (Standard): Server-zu-Server-API von außen zu" ext federation off
 check "havora-chat federation status: off, von außen zu" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
 check "havora-chat federation open --yes" sut "havora-chat federation open --yes >/tmp/fed.log 2>&1 || { tail -20 /tmp/fed.log; exit 1; }; grep -q 'mode: open' /var/lib/havora/havora.yaml"
@@ -200,7 +267,8 @@ check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Föderation nach Neustart weiter off und zu (havora-chat federation status)" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
-check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-bert && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
+check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
+check "Abgleich nach Neustart: Timer aktiv, Lauf ohne Fehler, e2e-anna weiter im Raum" sh -c "ssh $ssh_opts root@$ip 'systemctl is-active -q havora-chat-sync.timer' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konflikte 0'\" && ssh $ssh_opts root@$ip \"cd /; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
 check "Speicher nach Neustart" memory "nach Neustart"
 
 if [ "$keep" != --keep ]; then

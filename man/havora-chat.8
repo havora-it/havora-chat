@@ -1,6 +1,6 @@
-.TH HAVORA-CHAT 8 "2026-10-31" "havora-chat 0.1.0" "Havora Workspace"
+.TH HAVORA-CHAT 8 "2026-10-31" "havora-chat 0.2.0" "Havora Workspace"
 .SH NAME
-havora-chat \- Chat (Matrix) von Havora Workspace verwalten: Föderation schalten
+havora-chat \- Chat (Matrix) von Havora Workspace verwalten: Föderation, Abgleich mit dem AD, Bots
 .SH ÜBERSICHT
 .B havora-chat
 .RB [ \-c
@@ -19,6 +19,20 @@ havora-chat \- Chat (Matrix) von Havora Workspace verwalten: Föderation schalte
 .BR allow | deny
 .IR server " …"
 .RB [ \-\-yes | \-\-no\-apply ]
+.br
+.B havora-chat sync
+.RB [ \-\-dry\-run ]
+.br
+.B havora-chat bot token
+.I name
+.RB [ \-\-days
+.IR n ]
+.RB [ \-\-label
+.IR text ]
+.br
+.B havora-chat bot
+.BR list | revoke
+.I name
 .SH BESCHREIBUNG
 Schaltet die Föderation des Matrix-Servers (Synapse) mit anderen
 Matrix-Servern, ohne die Antwortdatei von Hand zu bearbeiten. Geändert wird
@@ -66,6 +80,51 @@ Server aus der Allowlist entfernen. Die letzte darf im Modus
 \fIserver\fR ist der Matrix-Servername (\fBserver_name\fR, der Teil hinter
 dem Doppelpunkt der Adressen), z. B. \fBpartner.de\fR, nicht der Name des
 Rechners.
+.SH ABGLEICH MIT DEM AD
+Chatten darf nur, wer Mitglied einer Gruppe aus
+\fBchat.access.user_groups\fR ist (Standard \fBhavora-chat-users\fR, auch
+verschachtelt). Authelia weist alle anderen ab, bevor ein Matrix-Konto
+entsteht. Jedes Matrix-Konto hängt an genau einem AD-Konto (Nutzername und
+\fBwhenCreated\fR): Ein gelöschtes und gleichnamig neu angelegtes AD-Konto
+bekommt nie das alte Matrix-Konto.
+.PP
+\fBhavora-chat-sync.timer\fR gleicht alle 15 Minuten ab,
+\fBhavora-chat sync\fR sofort (Protokoll auf der Konsole bzw. im Journal
+von \fBhavora-chat-sync.service\fR):
+.IP \(bu 2
+AD-Konto deaktiviert, abgelaufen, gelöscht oder nicht mehr in der Gruppe:
+Matrix-Konto sperren (umkehrbar) und alle Sitzungen beenden. Wieder aktiv
+bzw. wieder in der Gruppe: entsperren. Konten, die ein Admin in MAS selbst
+gesperrt hat, bleiben gesperrt.
+.IP \(bu 2
+Matrix-Konten für Mitglieder vorab anlegen, auch vor der ersten Anmeldung.
+.IP \(bu 2
+Räume aus AD-Gruppen mit dem Präfix \fBchat.rooms.group_prefix\fR
+(Standard \fBhavora-room-\fR): Name aus der Beschreibung der Gruppe,
+Mitglieder mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird
+entfernt.
+.IP \(bu 2
+Fehlende Gruppen aus \fBchat.access\fR legt er leer im AD an.
+.PP
+\fB\-\-dry\-run\fR zeigt die Änderungen an Konten, ohne sie auszuführen
+(ohne Räume).
+.SH BOTS
+Dienstkonten und Bots stehen im AD in einer Gruppe aus
+\fBchat.access.bot_groups\fR (Standard \fBhavora-chat-bots\fR). Sie melden
+sich nie per SSO an, sondern mit einem Token:
+.TP
+.BI "bot token " name
+Neues Token mit eigenem Gerät (persönliche Sitzung in MAS). Es wird nur
+einmal angezeigt. \fB\-\-days\fR begrenzt die Gültigkeit (Standard:
+unbegrenzt), \fB\-\-label\fR nennt den Zweck. Sperrt der Abgleich den Bot
+(AD-Konto deaktiviert bzw. nicht mehr in der Gruppe), verfallen alle
+Tokens.
+.TP
+.BI "bot list " name
+Aktive Tokens des Bots.
+.TP
+.BI "bot revoke " name
+Alle Tokens des Bots widerrufen.
 .SH OPTIONEN
 .TP
 .BR \-c ", " \-\-config " \fIdatei\fR"
@@ -85,6 +144,8 @@ havora-chat federation status
 havora-chat federation allowlist partner.de steuerberaterkammer.example
 havora-chat federation deny partner.de --yes
 havora-chat federation off --yes
+havora-chat sync
+havora-chat bot token benachrichtigung --label "Dateiablage" --days 365
 .fi
 .SH SIEHE AUCH
 .BR havora (8),

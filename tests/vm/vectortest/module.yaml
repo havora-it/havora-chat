@@ -1,0 +1,10 @@
+# Nur Test (E2E): optionales Modul, das eine Datenbank mit der Erweiterung
+# vector (pgvector) anfordert (module.yaml: databases mit extensions,
+# havora-core >= 0.13.0, havora-db >= 0.2.0). Liegt im Test unter
+# /usr/share/havora/modules/vectortest/.
+name: vectortest
+package: havora-vectortest
+tier: optional
+requires: [db]
+databases:
+  - {name: vectortest, extensions: [vector]}

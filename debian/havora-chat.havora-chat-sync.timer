@@ -1,0 +1,12 @@
+[Unit]
+Description=Havora Workspace: Chat regelmäßig mit dem AD abgleichen
+Documentation=man:havora-chat(8)
+
+[Timer]
+OnActiveSec=2min
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=havora-chat-sync.service
+
+[Install]
+WantedBy=timers.target
