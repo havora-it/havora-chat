@@ -1,0 +1,19 @@
+{#- Abgleich mit dem AD (bin/ad-sync, havora-chat-sync.service, als root).
+    Enthält das Secret des Admin-Clients bei MAS (0600 root). -#}
+{%- set realm = config.identity.realm | lower -%}
+{{ {
+  "comment": "Von havora verwaltet (Modul chat) - nicht von Hand ändern.",
+  "server_name": config.domain.primary,
+  "matrix_url": "https://" ~ hostname('matrix'),
+  "base_dn": "DC=" ~ realm.split('.') | join(',DC='),
+  "user_groups": config.chat.access.user_groups,
+  "bot_groups": config.chat.access.bot_groups,
+  "rooms": config.chat.rooms,
+  "system_user": "havora-system",
+  "provider_id": "01K8HAVRA0CHAT0AVTHEN00000",
+  "client_id": "01K8HAVRA0CHAT0SYNC0000000",
+  "client_secret": secret('mas_admin_client'),
+  "mas": "http://127.0.0.1:8085",
+  "mas_admin": "http://127.0.0.1:8087",
+  "synapse": "http://127.0.0.1:8008"
+} | tojson(indent=2) }}

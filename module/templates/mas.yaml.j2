@@ -2,6 +2,14 @@
 {%- set db = database('mas') -%}
 {%- set relay = smtp() -%}
 {%- set client = oidc_clients | selectattr('id', 'equalto', 'matrix') | first -%}
+{%- set access = config.chat.access -%}
+{#- Gruppen-Prüfung im Template des Localparts (MAS, minijinja): nur
+    Mitglieder von chat.access.user_groups bekommen ein Konto; Groß- und
+    Kleinschreibung wie im AD egal -#}
+{%- set member = [] -%}
+{%- for group in access.user_groups -%}
+{%- set _ = member.append(((group | lower) | tojson) ~ " in (user.groups | map('lower') | list)") -%}
+{%- endfor -%}
 # Von havora verwaltet (Modul chat) – nicht von Hand ändern.
 http:
   public_base: "https://{{ hostname('account') }}/"
@@ -19,6 +27,13 @@ http:
         - name: assets
       binds:
         - address: "0.0.0.0:8085"
+    # Admin-API von MAS nur für den Abgleich mit dem AD (havora-chat-sync,
+    # Client unten) über 127.0.0.1:8087 des Hosts, nie über havora-proxy
+    - name: admin
+      resources:
+        - name: adminapi
+      binds:
+        - address: "0.0.0.0:8087"
     # Nur im Container (Healthcheck)
     - name: internal
       resources:
@@ -50,6 +65,23 @@ secrets:
     - kid: havora-rsa
       key: |
 {{ secret('mas_rsa') | indent(8, true) }}
+
+# Abgleich mit dem AD (havora-chat-sync, als root auf dem Host):
+# client_credentials mit urn:mas:admin, nur über 127.0.0.1
+clients:
+  - client_id: 01K8HAVRA0CHAT0SYNC0000000
+    client_name: havora-chat-sync
+    client_auth_method: client_secret_basic
+    client_secret: {{ secret('mas_admin_client') | tojson }}
+
+policy:
+  data:
+    admin_clients: [01K8HAVRA0CHAT0SYNC0000000]
+    registration:
+      # Systemkonto des Abgleichs (Räume aus AD-Gruppen); kein AD-Konto
+      # bekommt diesen Namen
+      banned_usernames:
+        literals: [havora-system]
 
 # Keine Passwörter in Matrix: nur Anmeldung über Authelia
 passwords:
@@ -104,11 +136,23 @@ upstream_oauth2:
       # Authelia gibt Name, Mail und Nutzernamen nur über userinfo heraus
       fetch_userinfo: true
       claims_imports:
+        # Bindung an genau ein AD-Konto: Nutzername und Erstellzeit
+        # (whenCreated, Claim havora_ad_created von havora-identity >=
+        # 0.9.0). Authelias sub hängt am Nutzernamen; ein gelöschtes und
+        # gleichnamig neu angelegtes Konto bekäme ihn wieder und damit die
+        # alten Chats. Ohne den Claim bleibt das Subject leer, die Anmeldung
+        # scheitert (nie auf den Namen allein zurückfallen). havora-chat-sync
+        # legt Konten vorab mit demselben Subject an
+        subject:
+          template: "{% raw %}{% if user.havora_ad_created %}{{ user.preferred_username | lower }}:{{ user.havora_ad_created }}{% endif %}{% endraw %}"
         # Konto ohne Rückfrage anlegen: alle Werte kommen aus dem AD
         skip_confirmation: true
         localpart:
           action: require
-          template: "{% raw %}{{ user.preferred_username | lower }}{% endraw %}"
+          # Nur Mitglieder von chat.access.user_groups (Authelia prüft
+          # dasselbe schon vorher); sonst leer, MAS legt kein Konto an.
+          # Belegter Name (altes Konto gleichen Namens): Fehler, keine Übernahme
+          template: {{ ("{% if " ~ (member | join(' or ')) ~ " %}{{ user.preferred_username | lower }}{% endif %}") | tojson }}
           on_conflict: fail
         displayname:
           action: force

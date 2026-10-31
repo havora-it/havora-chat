@@ -18,6 +18,8 @@ AddHost={{ hostname('sso') }}:169.254.1.3
 AddHost={{ hostname('mail') }}:169.254.1.3
 {% endif %}
 PublishPort=127.0.0.1:8085:8085/tcp
+# Admin-API nur für havora-chat-sync auf dem Host
+PublishPort=127.0.0.1:8087:8087/tcp
 # Als root im Container (= hv-chat, ohne Capabilities) statt UID 65532 des
 # Images: nur so ist die Konfiguration lesbar (0600 hv-chat)
 User=0:0

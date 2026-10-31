@@ -70,6 +70,7 @@ for r in core firewall crowdsec proxy identity antivirus db vm; do
 done
 build chat "$repo"
 echo "freehold-chat Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
-cp "$here/havora.yaml" "$here/chat-e2e.py" "$out/"
+cp "$here/havora.yaml" "$here/chat-e2e.py" "$here/chat-checks.sh" "$out/"
+mkdir -p "$out/vectortest" && cp "$here/vectortest/module.yaml" "$out/vectortest/"
 ls "$out"
 cat "$out/staende.txt"

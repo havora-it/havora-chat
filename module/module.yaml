@@ -33,7 +33,12 @@ oidc_clients:
   - id: matrix
     name: Chat
     redirect_uris: ["https://{{ hostname('account') }}/upstream/callback/01K8HAVRA0CHAT0AVTHEN00000"]
-    scopes: [openid, profile, email, groups]
+    # havora_ad: Erstellzeit des AD-Kontos für das Subject in MAS (Bindung
+    # an genau ein Konto, havora-identity >= 0.9.0)
+    scopes: [openid, profile, email, groups, havora_ad]
+    # Nur Mitglieder dieser AD-Gruppen (auch verschachtelt) kommen bei
+    # Authelia durch (havora-core >= 0.13.0)
+    allowed_groups: config.chat.access.user_groups
 databases: [synapse, mas]
 secrets:
   - {name: synapse_macaroon, type: token}
@@ -47,6 +52,8 @@ secrets:
   - {name: mas_rsa, type: rsa, bits: 2048}
   # API-Schlüssel havora von LiveKit (lk-jwt-service, Webhooks)
   - {name: livekit_secret, type: token}
+  # Client des Abgleichs mit dem AD bei MAS (Admin-API, client_credentials)
+  - {name: mas_admin_client, type: token}
 healthchecks: [havora-chat-synapse, havora-chat-mas, havora-chat-element-web, havora-chat-livekit, havora-chat-lk-jwt]
 # Mail (Synapse: ungelesene Nachrichten, MAS: Konto): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-chat)
@@ -114,6 +121,11 @@ files:
     owner: hv-chat
     reload: [havora-chat-lk-jwt.service]
     restart: true
+  # Abgleich mit dem AD (bin/ad-sync, havora-chat-sync.timer, als root):
+  # Gruppen, Räume, Zugang zur Admin-API von MAS
+  - template: ad-sync.json.j2
+    dest: /etc/havora/chat-sync.json
+    mode: "0600"
   # Adressen und Schalter für bin/status (ohne Secrets)
   - template: status.env.j2
     dest: "{{ home }}/status.env"
@@ -139,3 +151,7 @@ quadlets:
   - file: havora-chat-element-web.container
   - file: havora-chat-livekit.container
   - file: havora-chat-lk-jwt.container
+enable:
+  # Abgleich mit dem AD: Konten sperren, entsperren, vorab anlegen, Räume
+  # aus AD-Gruppen (erster Lauf 2 min nach apply, dann alle 15 min)
+  - havora-chat-sync.timer

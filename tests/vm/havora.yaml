@@ -44,7 +44,10 @@ smtp:
   sender: "Havora <noreply@e2e.example.org>"
 # Minimalausstattung mit Virenscanner (Entscheidung des Kunden)
 antivirus: {enabled: true}
-# Chat mit Standardwerten: Föderation off
+# vectortest: Test-Modul mit Datenbank und pgvector (tests/vm/vectortest)
+modules: {optional: [vectortest]}
+# Chat mit Standardwerten: Föderation off, Zugang havora-chat-users, Bots
+# havora-chat-bots, Räume aus havora-room-*
 chat: {}
 proxy:
   acme:
