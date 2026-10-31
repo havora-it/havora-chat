@@ -1,6 +1,6 @@
 havora-chat (0.1.1) unstable; urgency=medium
 
-  * Mail über smtp() von havora-core 0.14.0 (module.yaml: smtp, Name
+  * Mail über smtp() von havora-core 0.13.2 (module.yaml: smtp, Name
     Chat): mit havora-mail senden Synapse und MAS über das lokale Stalwart
     (Konto havora-smtp-chat, AddHost in beiden Containern), sonst direkt
     über smtp.
