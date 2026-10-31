@@ -79,6 +79,9 @@ MODULE_TOKEN_RENEW_DAYS = 60
 # Tokens von Hand (havora-chat bot token): Standardlaufzeit
 MANUAL_TOKEN_DAYS = 365
 TOKEN_FILE = "token.json"
+# Bots der Module: vorübergehende Fehler im selben Lauf wiederholen
+BOT_ATTEMPTS = 3
+BOT_RETRY_SECONDS = 30
 GROUP_DESCRIPTIONS = {
     "user": "Havora: darf den Chat nutzen (havora-chat)",
     "bot": "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)",
@@ -86,7 +89,10 @@ GROUP_DESCRIPTIONS = {
 
 
 class SyncError(Exception):
-    pass
+    def __init__(self, text, transient=False):
+        super().__init__(text)
+        # vorübergehend (HTTP 5xx, z. B. Synapse startet gerade neu)
+        self.transient = transient
 
 
 def log(text):
@@ -285,7 +291,7 @@ class Mas:
         status, data = self.http(method, f"{self.conf['mas_admin']}/api/admin/v1{path}",
                                  {"Authorization": f"Bearer {self.token}"}, body)
         if status not in expect:
-            raise SyncError(f"MAS {method} {path.split('?')[0]}: HTTP {status} {data}")
+            raise SyncError(f"MAS {method} {path.split('?')[0]}: HTTP {status} {data}", transient=status >= 500)
         return data
 
     def list(self, path, **params):
@@ -334,7 +340,7 @@ class Synapse:
             # Ratenbegrenzung von Synapse: warten wie verlangt
             time.sleep(min(((data or {}).get("retry_after_ms") or 1000) / 1000, 30))
         if status not in expect:
-            raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}")
+            raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}", transient=status >= 500)
         return status, data
 
 
@@ -703,11 +709,21 @@ class Sync:
                     log(f"@{localpart}: {ended} Token widerrufen")
             known.pop(localpart.removeprefix(BOT_PREFIX), None)
         for localpart, bot in sorted(bots.items()):
-            try:
-                self.module_bot(bot, known, users, by_name, locked_by_sync)
-            except (SyncError, OSError, KeyError, ValueError) as e:
-                self.result["bot_errors"].append(f"{bot['module']}: {e}")
-                self.warn(f"Bot des Moduls {bot['module']} (@{localpart}): {e}")
+            for attempt in range(1, BOT_ATTEMPTS + 1):
+                try:
+                    self.module_bot(bot, known, users, by_name, locked_by_sync)
+                    break
+                except (SyncError, OSError, KeyError, ValueError) as e:
+                    # Vorübergehend (MAS bzw. Synapse starten gerade neu):
+                    # gleich noch einmal statt erst im nächsten Lauf
+                    transient = isinstance(e, OSError) or getattr(e, "transient", False)
+                    if transient and attempt < BOT_ATTEMPTS:
+                        log(f"Bot des Moduls {bot['module']}: {e}; neuer Versuch in {BOT_RETRY_SECONDS} s")
+                        time.sleep(BOT_RETRY_SECONDS)
+                        continue
+                    self.result["bot_errors"].append(f"{bot['module']}: {e}")
+                    self.warn(f"Bot des Moduls {bot['module']} (@{localpart}): {e}")
+                    break
 
     def module_bot(self, bot, known, users, by_name, locked_by_sync):
         localpart, module = bot["localpart"], bot["module"]

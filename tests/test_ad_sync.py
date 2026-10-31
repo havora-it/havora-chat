@@ -664,6 +664,22 @@ def test_module_bot_token_file_lost_and_module_removed(bots):
     assert token_file(bot)["access_token"] in server.tokens
 
 
+def test_module_bot_retries_transient_error(bots, monkeypatch):
+    server, bot, conf, sync, restarted = bots
+    monkeypatch.setattr(ad, "BOT_RETRY_SECONDS", 0)
+    original = server.mas
+    failures = []
+
+    def flaky(method, path, query, body):
+        if path == "/users" and method == "POST" and body["username"] == "havora-bot-cloud" and not failures:
+            failures.append(1)
+            return 500, {"errors": [{"title": "Failed to check localpart availability from Synapse"}]}
+        return original(method, path, query, body)
+    server.mas = flaky
+    result = sync()
+    assert failures and result["bot_errors"] == [] and result["module_bots"]["cloud"]["renewed"]
+
+
 def test_module_bot_missing_home_is_error_not_abort(bots, tmp_path):
     server, bot, conf, sync, restarted = bots
     broken = module_bot(tmp_path / "x", module="mail")
