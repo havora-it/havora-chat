@@ -26,8 +26,7 @@ for p in havora-core havora-host havora-db havora-identity havora-proxy podman; 
 done
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-host.deb /tmp/havora-db.deb /tmp/havora-identity.deb /tmp/havora-proxy.deb /tmp/podman.deb >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-chat_*.deb >/dev/null
-for f in module.yaml schema.json bin/status quadlet/havora-chat-busybox.image \
-	quadlet/havora-chat-synapse.container quadlet/havora-chat-mas.container quadlet/havora-chat-element-web.container \
+for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.container quadlet/havora-chat-mas.container quadlet/havora-chat-element-web.container \
 	quadlet/havora-chat-livekit.container quadlet/havora-chat-lk-jwt.container templates/synapse.yaml.j2 \
 	templates/mas.yaml.j2 templates/element.json.j2 templates/livekit.yaml.j2 templates/lk-jwt.env.j2 \
 	templates/proxy.caddy.j2 templates/proxy-apex.caddy.j2 templates/chat.nft.j2; do

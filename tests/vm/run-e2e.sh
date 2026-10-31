@@ -13,6 +13,8 @@
 # Aufruf: run-e2e.sh <eingabe> [--keep]
 # <eingabe>: aus tests/vm/eingabe.sh
 # VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
+# SKIP_SETUP=1: VM aus einem früheren Lauf (--keep) weiterverwenden, nur
+#   die Pakete aus <eingabe> neu installieren (Fehlersuche)
 set -u
 input=$(cd "$1" && pwd)
 keep=${2:-}
@@ -87,26 +89,33 @@ nmap_extern() {
 		exit \$rc"
 }
 
-echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
-PORT=${PORT:-8191} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
-# Referenz-Hardware: 16 GB RAM (bashclub-os-sut.sh legt 6 GB an)
-qm stop "$vmid" >/dev/null 2>&1
-qm set "$vmid" --memory 16384 --cores 4 >/dev/null
-qm start "$vmid"
-wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
+if [ "${SKIP_SETUP:-}" = 1 ]; then
+	echo "== VM $vmid ($ip) aus einem früheren Lauf"
+	scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
+	sut "cp /root/e2e/chat-e2e.py /root/"
+	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y --reinstall /root/e2e/*.deb"
+else
+	echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
+	PORT=${PORT:-8191} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
+	# Referenz-Hardware: 16 GB RAM (bashclub-os-sut.sh legt 6 GB an)
+	qm stop "$vmid" >/dev/null 2>&1
+	qm set "$vmid" --memory 16384 --cores 4 >/dev/null
+	qm start "$vmid"
+	wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 
-thp=$(infra "sudo tang-show-keys" | head -1)
-disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
-sut "mkdir -p /root/e2e"
-scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
-sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/chat-e2e.py /root/"
-sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
-check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
-check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
-sut "systemctl stop e2e-backend.service"
-sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
-check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
-check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+	thp=$(infra "sudo tang-show-keys" | head -1)
+	disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
+	sut "mkdir -p /root/e2e"
+	scp $ssh_opts -q "$input"/* "root@$ip:/root/e2e/"
+	sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/chat-e2e.py /root/"
+	sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
+	check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+	check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
+	sut "systemctl stop e2e-backend.service"
+	sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
+	check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
+	check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+fi
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 
 echo "== Einrichtung"

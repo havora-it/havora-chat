@@ -264,12 +264,13 @@ def test_quadlet_rules(name):
 
 
 def test_quadlet_healthcheck_tools():
+    image = "registry.havora-it.de/havora-chat/busybox:1.37"
     for name in ("havora-chat-mas", "havora-chat-lk-jwt"):
-        c = parse(render(f"{name}.container", quadlet=True))["Container"]
-        assert c["Mount"] == "type=image,source=havora-chat-busybox.image,destination=/opt/havora-health,rw=false"
+        q = parse(render(f"{name}.container", quadlet=True))
+        c = q["Container"]
+        assert c["Mount"] == f"type=image,source={image},destination=/opt/havora-health,rw=false"
         assert c["HealthCmd"].startswith("/opt/havora-health/bin/wget ")
-    image = parse(render("havora-chat-busybox.image", quadlet=True))["Image"]
-    assert image["Image"] == "registry.havora-it.de/havora-chat/busybox:1.37" and image["Policy"] == "missing"
+        assert q["Service"]["ExecStartPre"] == f"/bin/sh -c 'podman image exists {image} || podman pull -q {image} >/dev/null'"
 
 
 def test_quadlet_memory_open_federation():

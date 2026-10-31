@@ -18,7 +18,9 @@ PublishPort=127.0.0.1:8070:8070/tcp
 Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 EnvironmentFile=%h/lk-jwt.env
 Environment=TZ={{ config.customer.timezone }}
-Mount=type=image,source=havora-chat-busybox.image,destination=/opt/havora-health,rw=false
+# Statisches BusyBox (musl) nur für den Healthcheck: das Image enthält
+# außer dem Programm nichts (kein wget, keine Shell)
+Mount=type=image,source=registry.havora-it.de/havora-chat/busybox:1.37,destination=/opt/havora-health,rw=false
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
@@ -34,6 +36,10 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
+# Image für den Healthcheck nur ziehen, wenn es fehlt (Podman 5.4 kennt
+# keine Pull-Policy für .image-Units): ein Start ohne Registry scheitert
+# nicht
+ExecStartPre=/bin/sh -c 'podman image exists registry.havora-it.de/havora-chat/busybox:1.37 || podman pull -q registry.havora-it.de/havora-chat/busybox:1.37 >/dev/null'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300

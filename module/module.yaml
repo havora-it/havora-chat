@@ -130,8 +130,6 @@ files:
     check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]
     reload: [havora-firewall.service]
 quadlets:
-  # Statisches BusyBox für die Healthchecks von MAS und lk-jwt-service
-  - file: havora-chat-busybox.image
   - file: havora-chat-synapse.container
   - file: havora-chat-mas.container
   - file: havora-chat-element-web.container

@@ -24,7 +24,7 @@ Stand 0.1.0:
 | OIDC-Client `matrix` bei Authelia (vertraulich, PKCE, 2FA) | Konfiguration von havora-identity |
 | Routen bei havora-proxy | `/etc/havora/proxy.d/chat.caddy`, `/etc/havora/proxy.d/apex/chat.caddy` |
 | Firewall: UDP 7882, TCP 7881 öffentlich | `/etc/havora/firewall.d/50-chat.nft` |
-| Quadlets | `/etc/containers/systemd/users/<UID>/havora-chat-{synapse,mas,element-web,livekit,lk-jwt}.container`, `havora-chat-busybox.image` |
+| Quadlets | `/etc/containers/systemd/users/<UID>/havora-chat-{synapse,mas,element-web,livekit,lk-jwt}.container` |
 | Dienste in `havora status`: „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“, „Chat-Föderation“ | `module/bin/status` |
 
 ## Aufbau
@@ -51,7 +51,7 @@ Synapse, MAS ──169.254.1.3:5432──> PostgreSQL (havora-db)
 **Container:**
 - Images mit Linie im Tag (`synapse:1.164`, `mas:1.28`, `element-web:1.12`, `livekit:1.13`, `lk-jwt:0.9`), `AutoUpdate=registry`. Synapse bringt etwa alle zwei Wochen eine neue Minor-Version; jede ist eine neue Linie und damit eine neue Paketversion (bewusste Freigabe).
 - Alle `ReadOnly=true`, `NoNewPrivileges`, `DropCapability=all`, kein `UserNS=keep-id` (kopiert große Images beim ersten Start). Synapse läuft als root im Container (= `hv-chat`), damit ihm die Datasets gehören.
-- Healthchecks mit `Notify=healthy`, `HealthOnFailure=kill`, `Restart=on-failure`, `RestartSec=10s`. MAS und lk-jwt-service enthalten nur ihr Programm; ihr Healthcheck ruft `wget` aus einem eingebundenen statischen BusyBox-Image auf (`Mount=type=image` auf `havora-chat-busybox.image`, `Policy=missing`).
+- Healthchecks mit `Notify=healthy`, `HealthOnFailure=kill`, `Restart=on-failure`, `RestartSec=10s`. MAS und lk-jwt-service enthalten nur ihr Programm; ihr Healthcheck ruft `wget` aus einem eingebundenen statischen BusyBox-Image auf (`Mount=type=image`, `havora-chat/busybox:1.37`). `ExecStartPre` zieht es nur, wenn es fehlt: Eine `.image`-Unit zöge es bei jedem Start (Podman 5.4 kennt dort weder `Policy=` noch `--policy`), ein Neustart ohne Registry schlüge fehl. `podman auto-update` erfasst es nicht; neue Versionen kommen mit dem Paket.
 - Grenzen: Synapse `MemoryHigh=768M`/`MemoryMax=1G` (bei `open` 1536M/2G), MAS 192M/256M, LiveKit 384M/512M, Element Web und lk-jwt je 48M/64M.
 
 ## Antwortdatei
