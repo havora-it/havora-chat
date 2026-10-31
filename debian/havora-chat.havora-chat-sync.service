@@ -1,0 +1,14 @@
+[Unit]
+Description=Havora Workspace: Chat mit dem AD abgleichen (Konten, Sperren, Räume)
+Documentation=man:havora-chat(8)
+After=havora-unlock.service
+# Nur mit entsperrten Daten (Home von hv-chat, AD)
+ConditionPathIsMountPoint=/srv/hv/chat
+ConditionPathExists=/etc/havora/chat-sync.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/chat/bin/ad-sync sync
+StateDirectory=havora-chat
+StateDirectoryMode=0700
+TimeoutStartSec=900

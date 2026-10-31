@@ -33,6 +33,11 @@ for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.containe
 	test -f "/usr/share/havora/modules/chat/$f"
 done
 test -x /usr/share/havora/modules/chat/bin/status
+test -x /usr/share/havora/modules/chat/bin/ad-sync
+test -f /usr/share/havora/modules/chat/templates/ad-sync.json.j2
+test -f /usr/lib/systemd/system/havora-chat-sync.timer && test -f /usr/lib/systemd/system/havora-chat-sync.service
+# Units aktiviert havora apply, nicht das Paket
+test ! -e /etc/systemd/system/timers.target.wants/havora-chat-sync.timer
 test -x /usr/sbin/havora-chat
 test -f /usr/share/man/man8/havora-chat.8.gz
 havora-chat --help >/dev/null

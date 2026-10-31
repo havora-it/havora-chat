@@ -1,0 +1,524 @@
+"""Abgleich mit dem AD (module/bin/ad-sync): Zugang, Sperren, Bindung an genau
+ein AD-Konto, Konten vorab, Räume aus AD-Gruppen, Bots, Statusprüfung.
+
+AD, MAS und Synapse sind Attrappen mit dem Verhalten, das der Abgleich
+braucht (Admin-API von MAS 1.28, Client- und Admin-API von Synapse)."""
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+loader = importlib.machinery.SourceFileLoader("ad_sync", str(ROOT / "module" / "bin" / "ad-sync"))
+spec = importlib.util.spec_from_loader("ad_sync", loader)
+ad = importlib.util.module_from_spec(spec)
+loader.exec_module(ad)
+
+PROVIDER = "01K8HAVRA0CHAT0AVTHEN00000"
+CONF = {"server_name": "muster.de", "matrix_url": "https://matrix.muster.de", "base_dn": "DC=ad,DC=muster,DC=de",
+        "user_groups": ["havora-chat-users"], "bot_groups": ["havora-chat-bots"],
+        "rooms": {"enabled": True, "group_prefix": "havora-room-", "encrypted": True},
+        "system_user": "havora-system", "provider_id": PROVIDER, "client_id": "01K8HAVRA0CHAT0SYNC0000000",
+        "client_secret": "geheim", "mas": "http://mas", "mas_admin": "http://mas-admin", "synapse": "http://synapse"}
+
+
+@pytest.fixture(autouse=True)
+def paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(ad, "STATE", tmp_path / "sync.json")
+    monkeypatch.setenv("HAVORA_CHAT_SYNC_LOCK", str(tmp_path / "lock"))
+
+
+# --- Attrappen -------------------------------------------------------------------
+
+class FakeAD:
+    def __init__(self):
+        self.accounts_ = {}
+        self.groups = {}     # Name → {"members": set(Namen), "description", "guid"}
+        self.counter = 0
+
+    def add(self, name, created=None, disabled=False, groups=(), mail=None):
+        self.counter += 1
+        self.accounts_[name.lower()] = {
+            "name": name, "created": created or f"2026103112{self.counter:04d}.0Z", "guid": f"guid-{name}-{self.counter}",
+            "disabled": disabled, "expired": False, "display": name.title(), "mail": mail or ""}
+        for g in groups:
+            self.groups.setdefault(g, {"members": set(), "description": "", "guid": f"g-{g}"})["members"].add(name.lower())
+
+    def delete(self, name):
+        del self.accounts_[name.lower()]
+        for g in self.groups.values():
+            g["members"].discard(name.lower())
+
+    # Schnittstelle von ad.Directory
+    def accounts(self):
+        return {k: dict(v) for k, v in self.accounts_.items()}
+
+    def group(self, name):
+        return {"dn": [f"CN={name},CN=Users,DC=ad"]} if name in self.groups else None
+
+    def ensure_group(self, name, description):
+        if name in self.groups:
+            return False
+        self.groups[name] = {"members": set(), "description": description, "guid": f"g-{name}"}
+        return True
+
+    def members(self, dn):
+        name = dn.split(",")[0][3:]
+        return {m for m in self.groups[name]["members"] if m in self.accounts_}
+
+    def room_groups(self, prefix):
+        return [{"dn": f"CN={n},CN=Users,DC=ad", "name": n, "guid": g["guid"], "description": g["description"]}
+                for n, g in self.groups.items() if n.startswith(prefix)]
+
+
+class FakeServer:
+    """MAS (Admin-API) und Synapse in einem; zählt Aufrufe."""
+
+    def __init__(self):
+        self.users, self.links, self.sessions, self.emails = {}, {}, {}, []
+        self.rooms = {}   # room_id → {"state": {(type, key): content}, "members": {mxid: (membership, sender)}}
+        self.tokens = {}  # Token → user_id (persönliche Sitzungen)
+        self.n = 0
+        self.calls = []
+
+    def nid(self, prefix="01X"):
+        self.n += 1
+        return f"{prefix}{self.n:023d}"
+
+    def add_user(self, username, locked=False):
+        uid = self.nid()
+        self.users[uid] = {"username": username, "locked_at": "2026-10-31T10:00:00Z" if locked else None,
+                           "deactivated_at": None, "admin": False}
+        return uid
+
+    def add_link(self, uid, subject):
+        lid = self.nid("01L")
+        self.links[lid] = {"subject": subject, "user_id": uid, "provider_id": PROVIDER}
+        return lid
+
+    def add_session(self, uid, kind="oauth2-sessions"):
+        sid = self.nid("01S")
+        self.sessions[sid] = {"kind": kind, "user_id": uid, "active": True}
+        return sid
+
+    def active_sessions(self, uid):
+        return [s for s in self.sessions.values() if s["user_id"] == uid and s["active"]]
+
+    def uid(self, username):
+        return next(i for i, u in self.users.items() if u["username"] == username)
+
+    @staticmethod
+    def listing(items):
+        return 200, {"data": [{"type": "x", "id": i, "attributes": a} for i, a in items], "links": {}}
+
+    def __call__(self, method, url, headers=None, body=None, timeout=60):
+        u = urllib.parse.urlsplit(url)
+        query = dict(urllib.parse.parse_qsl(u.query))
+        path = u.path
+        if isinstance(body, (bytes, str)) and u.netloc != "mas":
+            body = json.loads(body)
+        self.calls.append((method, path))
+        if u.netloc == "mas" and path == "/oauth2/token":
+            return 200, {"access_token": "admin-token"}
+        if u.netloc == "mas-admin":
+            assert headers["Authorization"] == "Bearer admin-token"
+            return self.mas(method, path.removeprefix("/api/admin/v1"), query, body)
+        if u.netloc == "synapse":
+            return self.synapse(method, urllib.parse.unquote(path), body, headers["Authorization"][7:])
+        raise AssertionError(url)
+
+    def mas(self, method, path, query, body):
+        parts = path.strip("/").split("/")
+        if path == "/users" and method == "GET":
+            return self.listing(self.users.items())
+        if path == "/users" and method == "POST":
+            if any(u["username"] == body["username"] for u in self.users.values()):
+                return 409, {"errors": [{"title": "exists"}]}
+            uid = self.add_user(body["username"])
+            self.users[uid]["displayname"] = body.get("displayname")
+            return 201, {"data": {"id": uid, "attributes": self.users[uid]}}
+        if parts[0] == "users" and len(parts) == 3:
+            uid, action = parts[1], parts[2]
+            user = self.users[uid]
+            if action == "lock":
+                user["locked_at"] = "2026-10-31T12:00:00Z"
+            elif action == "unlock":
+                user["locked_at"] = None
+            elif action == "set-admin":
+                user["admin"] = body["admin"]
+            return 200, {"data": {"id": uid, "attributes": user}}
+        if parts[0] == "users" and len(parts) == 2:
+            return 200, {"data": {"id": parts[1], "attributes": self.users[parts[1]]}}
+        if path == "/upstream-oauth-links" and method == "GET":
+            items = [(i, link) for i, link in self.links.items()
+                     if link["provider_id"] == query.get("filter[provider]", link["provider_id"])
+                     and link["subject"] == query.get("filter[subject]", link["subject"])]
+            return self.listing(items)
+        if path == "/upstream-oauth-links" and method == "POST":
+            if any(link["subject"] == body["subject"] for link in self.links.values()):
+                return 409, {}
+            lid = self.add_link(body["user_id"], body["subject"])
+            return 201, {"data": {"id": lid, "attributes": self.links[lid]}}
+        if parts[0] == "upstream-oauth-links" and method == "DELETE":
+            del self.links[parts[1]]
+            return 204, None
+        if path == "/user-emails" and method == "POST":
+            self.emails.append((body["user_id"], body["email"]))
+            return 201, {"data": {"id": "e", "attributes": body}}
+        if path == "/personal-sessions" and method == "POST":
+            sid = self.add_session(body["actor_user_id"], "personal-sessions")
+            token = f"mat_{sid}"
+            self.tokens[token] = body["actor_user_id"]
+            self.sessions[sid].update(scope=body["scope"], human_name=body["human_name"],
+                                      expires_in=body.get("expires_in"), token=token)
+            return 201, {"data": {"id": sid, "attributes": {"access_token": token, "expires_at": None}}}
+        if parts[0] in ("compat-sessions", "oauth2-sessions", "user-sessions", "personal-sessions"):
+            if method == "GET":
+                key = "filter[actor_user]" if parts[0] == "personal-sessions" else "filter[user]"
+                items = [(i, s) for i, s in self.sessions.items() if s["kind"] == parts[0]
+                         and s["user_id"] == query[key] and s["active"]]
+                return self.listing(items)
+            assert parts[2] in ("finish", "revoke")
+            self.sessions[parts[1]]["active"] = False
+            self.tokens = {t: u for t, u in self.tokens.items() if t != self.sessions[parts[1]].get("token")}
+            return 200, {"data": {}}
+        raise AssertionError(f"MAS {method} {path}")
+
+    def mxid_of(self, token):
+        return f"@{self.users[self.tokens[token]]['username']}:muster.de"
+
+    def synapse(self, method, path, body, token):
+        me = self.mxid_of(token)
+        if path == "/_matrix/client/v3/joined_rooms":
+            return 200, {"joined_rooms": [r for r, d in self.rooms.items() if d["members"].get(me, ("",))[0] == "join"]}
+        if path == "/_matrix/client/v3/createRoom":
+            rid = f"!{self.nid('r')}"
+            state = {(e["type"], e["state_key"]): e["content"] for e in body["initial_state"]}
+            state[("m.room.name", "")] = {"name": body["name"]}
+            state[("m.room.power_levels", "")] = body["power_level_content_override"]
+            self.rooms[rid] = {"state": state, "members": {me: ("join", me)}}
+            return 200, {"room_id": rid}
+        parts = path.split("/")
+        if path.startswith("/_synapse/admin/v1/join/"):
+            room = self.rooms[parts[-1]]
+            room["members"][body["user_id"]] = ("join", body["user_id"])
+            return 200, {"room_id": parts[-1]}
+        rid = parts[5]
+        room = self.rooms[rid]
+        if parts[6] == "state":
+            key = (parts[7], parts[8] if len(parts) > 8 else "")
+            if method == "PUT":
+                room["state"][key] = body
+                return 200, {"event_id": "$e"}
+            return (200, room["state"][key]) if key in room["state"] else (404, {"errcode": "M_NOT_FOUND"})
+        if parts[6] == "members":
+            return 200, {"chunk": [{"state_key": m, "sender": s, "content": {"membership": ms}}
+                                   for m, (ms, s) in room["members"].items()]}
+        if parts[6] == "kick":
+            room["members"][body["user_id"]] = ("leave", me)
+            return 200, {}
+        raise AssertionError(f"Synapse {method} {path}")
+
+
+@pytest.fixture
+def world():
+    directory, server = FakeAD(), FakeServer()
+    # Wie im echten AD: es gibt immer Konten (Administrator, Dienstkonten)
+    directory.add("Administrator")
+
+    def run(**kw):
+        mas = ad.Mas(CONF, transport=server)
+        return ad.sync(CONF, directory, mas, lambda token: ad.Synapse(CONF, token, transport=server), **kw)
+    return directory, server, run
+
+
+def subject_of(directory, name):
+    return ad.subject(directory.accounts()[name.lower()])
+
+
+# --- Zugang und Konten ---------------------------------------------------------------
+
+def test_creates_groups_and_accounts_only_for_members(world):
+    directory, server, run = world
+    directory.add("Anna", groups=["havora-chat-users"], mail="anna@muster.de")
+    directory.add("praktikant")
+    directory.add("notify", groups=["havora-chat-bots"])
+    result = run()
+    assert result["ok"] and "havora-chat-users" in directory.groups and "havora-chat-bots" in directory.groups
+    names = sorted(u["username"] for u in server.users.values())
+    assert names == ["anna", "notify"], "kein Konto für Nicht-Mitglieder"
+    # Bindung an das AD-Konto: Nutzername klein und whenCreated
+    subjects = {server.users[link["user_id"]]["username"]: link["subject"] for link in server.links.values()}
+    assert subjects["anna"] == f"anna:{directory.accounts()['anna']['created']}"
+    assert (server.uid("anna"), "anna@muster.de") in server.emails
+    assert result["users"] == 1 and result["bots"] == 1 and sorted(result["created"]) == ["anna", "notify"]
+    # Zweiter Lauf: nichts mehr zu tun
+    again = run()
+    assert again["created"] == [] and again["locked"] == [] and len(server.users) == 2
+
+
+def test_disabled_account_locked_sessions_ended_then_unlocked(world):
+    directory, server, run = world
+    directory.add("bert", groups=["havora-chat-users"])
+    run()
+    uid = server.uid("bert")
+    for kind in ("oauth2-sessions", "compat-sessions", "user-sessions", "personal-sessions"):
+        server.add_session(uid, kind)
+    directory.accounts_["bert"]["disabled"] = True
+    result = run()
+    assert result["locked"] == ["bert"] and server.users[uid]["locked_at"]
+    assert server.active_sessions(uid) == [] and result["ended_sessions"] == 4
+    assert json.loads(ad.STATE.read_text())["locked_by_sync"] == [uid]
+    # Lock, nicht deactivate: umkehrbar
+    assert ("POST", f"/api/admin/v1/users/{uid}/deactivate") not in server.calls
+    directory.accounts_["bert"]["disabled"] = False
+    result = run()
+    assert result["unlocked"] == ["bert"] and server.users[uid]["locked_at"] is None
+    assert json.loads(ad.STATE.read_text())["locked_by_sync"] == []
+
+
+def test_removed_from_group_locked_and_readded_unlocked(world):
+    directory, server, run = world
+    directory.add("carl", groups=["havora-chat-users"])
+    run()
+    directory.groups["havora-chat-users"]["members"].discard("carl")
+    assert run()["locked"] == ["carl"]
+    directory.groups["havora-chat-users"]["members"].add("carl")
+    assert run()["unlocked"] == ["carl"]
+
+
+def test_admin_lock_is_not_lifted(world):
+    """Nur selbst gesperrte Konten entsperrt der Abgleich."""
+    directory, server, run = world
+    directory.add("dora", groups=["havora-chat-users"])
+    uid = server.add_user("dora", locked=True)
+    server.add_link(uid, subject_of(directory, "dora"))
+    result = run()
+    assert result["unlocked"] == [] and server.users[uid]["locked_at"]
+
+
+def test_recreated_account_never_gets_old_matrix_account(world):
+    directory, server, run = world
+    directory.add("emil", groups=["havora-chat-users"])
+    run()
+    old = server.uid("emil")
+    directory.delete("emil")
+    result = run()
+    assert result["locked"] == ["emil"]
+    # Neues Konto, gleicher Name, anderes whenCreated
+    directory.add("emil", groups=["havora-chat-users"])
+    result = run()
+    assert result["conflicts"] == ["emil"] and result["unlocked"] == []
+    assert server.users[old]["locked_at"], "altes Konto bleibt gesperrt"
+    assert [link["user_id"] for link in server.links.values()] == [old], "keine Verknüpfung für das neue Konto"
+    assert any("gehört einem anderen (älteren) Konto" in w for w in result["warnings"])
+
+
+def test_missing_group_prevents_locks(world):
+    directory, server, run = world
+    directory.add("fritz", groups=["havora-chat-users"])
+    run()
+    original = directory.group
+    directory.group = lambda name: None if name == "havora-chat-users" else original(name)
+    directory.ensure_group = lambda name, description: False
+    result = run()
+    assert result["locked"] == [] and any("AD-Gruppen fehlen" in w for w in result["warnings"])
+
+
+def test_empty_directory_aborts(world):
+    directory, server, run = world
+    directory.delete("Administrator")
+    result = run()
+    assert result["ok"] is False and "keine Nutzerkonten" in result["error"]
+    assert json.loads(ad.STATE.read_text())["last"]["ok"] is False
+
+
+def test_invalid_localpart_skipped(world):
+    directory, server, run = world
+    directory.add("Jürgen", groups=["havora-chat-users"])
+    directory.add("12345", groups=["havora-chat-users"])
+    result = run()
+    assert sorted(result["skipped"]) == ["12345", "Jürgen"] and server.users == {}
+
+
+def test_migrates_links_of_version_010(world):
+    """havora-chat 0.1.0: Subject = sub von Authelia (UUID); wird auf Name:whenCreated umgestellt."""
+    directory, server, run = world
+    directory.add("gerd", groups=["havora-chat-users"])
+    uid = server.add_user("gerd")
+    server.add_link(uid, "8f6e3b1c-0f1e-4c55-9d6e-1c2b3a4d5e6f")
+    result = run()
+    assert result["migrated"] == ["gerd"] and result["created"] == []
+    assert [link["subject"] for link in server.links.values()] == [subject_of(directory, "gerd")]
+    assert server.users[uid]["locked_at"] is None
+
+
+def test_dry_run_changes_nothing(world):
+    directory, server, run = world
+    directory.add("hans", groups=["havora-chat-users"])
+    result = run(dry_run=True)
+    assert result["created"] == ["hans"] and server.users == {} and not ad.STATE.exists()
+
+
+# --- Räume aus AD-Gruppen ---------------------------------------------------------------
+
+def room_of(server, guid):
+    return next(r for r, d in server.rooms.items() if d["state"].get((ad.ROOM_STATE, ""), {}).get("guid") == guid)
+
+
+def test_room_from_group_join_and_kick(world):
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-projekt"])
+    directory.add("bert", groups=["havora-chat-users"])
+    directory.add("gast", groups=["havora-room-projekt"])   # ohne Chat-Zugang
+    directory.groups["havora-room-projekt"]["description"] = "Projekt Alpha"
+    result = run()
+    room = room_of(server, "g-havora-room-projekt")
+    data = server.rooms[room]
+    assert data["state"][("m.room.name", "")] == {"name": "Projekt Alpha"}
+    assert data["state"][("m.room.encryption", "")]["algorithm"] == "m.megolm.v1.aes-sha2"
+    power = data["state"][("m.room.power_levels", "")]
+    assert power["users"] == {"@havora-system:muster.de": 100} and power["invite"] == 100
+    assert power["events"]["org.matrix.msc3401.call.member"] == 0, "Anrufe im Raum"
+    assert set(data["members"]) == {"@havora-system:muster.de", "@anna:muster.de"}
+    assert result["rooms"]["havora-room-projekt"]["joined"] == ["@anna:muster.de"]
+    # Systemkonto: Admin, Token nach dem Lauf widerrufen
+    system = server.uid("havora-system")
+    assert server.users[system]["admin"] is True and server.tokens == {}
+    # bert kommt dazu, anna geht
+    directory.groups["havora-room-projekt"]["members"] = {"bert"}
+    directory.groups["havora-room-projekt"]["description"] = "Projekt Beta"
+    result = run()
+    assert server.rooms[room]["members"]["@anna:muster.de"] == ("leave", "@havora-system:muster.de")
+    assert server.rooms[room]["members"]["@bert:muster.de"][0] == "join"
+    assert server.rooms[room]["state"][("m.room.name", "")] == {"name": "Projekt Beta"}
+    assert len(server.rooms) == 1, "kein zweiter Raum"
+    # anna wieder in der Gruppe: wieder hinein (vom Abgleich entfernt, nicht selbst gegangen)
+    directory.groups["havora-room-projekt"]["members"] = {"anna", "bert"}
+    run()
+    assert server.rooms[room]["members"]["@anna:muster.de"][0] == "join"
+
+
+def test_room_self_left_not_pulled_back_and_locked_kept(world):
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-team"])
+    directory.add("bert", groups=["havora-chat-users", "havora-room-team"])
+    run()
+    room = room_of(server, "g-havora-room-team")
+    server.rooms[room]["members"]["@anna:muster.de"] = ("leave", "@anna:muster.de")
+    directory.accounts_["bert"]["disabled"] = True
+    result = run()
+    assert server.rooms[room]["members"]["@anna:muster.de"] == ("leave", "@anna:muster.de")
+    assert result["rooms"]["havora-room-team"]["left_self"] == ["@anna:muster.de"]
+    # Gesperrt bleibt Mitglied (Rückkehr), wird nicht entfernt
+    assert server.rooms[room]["members"]["@bert:muster.de"][0] == "join"
+    assert result["rooms"]["havora-room-team"]["removed"] == []
+
+
+def test_rooms_disabled(world):
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-x"])
+    conf = dict(CONF, rooms={"enabled": False})
+    mas = ad.Mas(conf, transport=server)
+    ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))
+    assert server.rooms == {} and "havora-system" not in [u["username"] for u in server.users.values()]
+
+
+# --- Bots ----------------------------------------------------------------------------
+
+def test_bot_token_list_revoke(world):
+    directory, server, run = world
+    directory.add("notify", groups=["havora-chat-bots"])
+    directory.add("anna", groups=["havora-chat-users"])
+    mas = ad.Mas(CONF, transport=server)
+    mxid, device, token, _ = ad.bot_token(CONF, "Notify", days=30, label="Dateiablage", directory=directory, mas=mas)
+    assert mxid == "@notify:muster.de" and device.startswith("HAVORABOT") and token.startswith("mat_")
+    session = next(s for s in server.sessions.values() if s.get("token") == token)
+    assert session["scope"] == f"urn:matrix:client:api:* urn:matrix:client:device:{device}"
+    assert session["expires_in"] == 30 * 86400 and session["human_name"] == "Bot notify: Dateiablage"
+    _, sessions = ad.bot_sessions(CONF, "notify", directory=directory, mas=mas)
+    assert len(sessions) == 1
+    assert ad.bot_revoke(CONF, "notify", directory=directory, mas=mas) == ("@notify:muster.de", 1)
+    # Nur Bots: Nutzer und Unbekannte abgewiesen
+    with pytest.raises(ad.SyncError, match="nicht in havora-chat-bots"):
+        ad.bot_token(CONF, "anna", directory=directory, mas=mas)
+    with pytest.raises(ad.SyncError, match="kein AD-Konto"):
+        ad.bot_token(CONF, "niemand", directory=directory, mas=mas)
+    # Gesperrter Bot: kein Token, bestehende werden beim Abgleich widerrufen
+    token2 = ad.bot_token(CONF, "notify", directory=directory, mas=mas)[2]
+    directory.accounts_["notify"]["disabled"] = True
+    with pytest.raises(ad.SyncError, match="deaktiviert"):
+        ad.bot_token(CONF, "notify", directory=directory, mas=mas)
+    run()
+    assert token2 not in server.tokens
+
+
+# --- AD-Hilfen und Status ------------------------------------------------------------
+
+def test_parse_ldif_and_escape():
+    text = ("# record 1\ndn: CN=Anna,CN=Users,DC=ad\nsAMAccountName: anna\nwhenCreated: 20261031120000.0Z\n"
+            "objectGUID: 1a2b-3c\ndescription:: UHJvamVrdCDDhGxwaGE=\n\n# record 2\ndn: CN=B\nsAMAccountName: b\n"
+            " ert\n")
+    entries = ad.parse_ldif(text)
+    assert ad.first(entries[0], "whenCreated") == "20261031120000.0Z"
+    assert ad.first(entries[0], "description") == "Projekt Älpha"
+    assert ad.first(entries[1], "sAMAccountName") == "bert"
+    assert ad.ldap_escape("a*(b)\\") == r"a\2a\28b\29\5c"
+
+
+def test_directory_uses_in_chain_and_parses_accounts():
+    calls = []
+    future = ad.filetime_now() + 10**12
+
+    def run(*args, check=True):
+        calls.append(args)
+        if args[0] == "ldbsearch" and "805306368" in args[3] and "memberOf" not in args[3]:
+            return 0, (f"dn: CN=a\nsAMAccountName: Anna\nwhenCreated: 20261031120000.0Z\nuserAccountControl: 512\n"
+                       f"accountExpires: 0\n\ndn: CN=b\nsAMAccountName: bert\nwhenCreated: 20261031120001.0Z\n"
+                       f"userAccountControl: 514\naccountExpires: {future}\n\ndn: CN=c\nsAMAccountName: carl\n"
+                       f"whenCreated: 20261031120002.0Z\nuserAccountControl: 512\naccountExpires: 1000\n")
+        return 0, "dn: CN=x\nsAMAccountName: Anna\n"
+    d = ad.Directory(run)
+    acc = d.accounts()
+    assert acc["anna"]["disabled"] is False and acc["anna"]["expired"] is False
+    assert acc["bert"]["disabled"] is True and acc["bert"]["expired"] is False
+    assert acc["carl"]["expired"] is True
+    assert d.members("CN=Gruppe (alt),CN=Users") == {"anna"}
+    assert calls[-1][3] == "(&(sAMAccountType=805306368)(memberOf:1.2.840.113556.1.4.1941:=CN=Gruppe \\28alt\\29,CN=Users))"
+
+
+def status(tmp_path, last=None, conf_age=0, last_ok=None):
+    conf = tmp_path / "chat-sync.json"
+    conf.write_text("{}")
+    os.utime(conf, (conf.stat().st_mtime - conf_age,) * 2)
+    state = tmp_path / "state.json"
+    if last is not None:
+        state.write_text(json.dumps({"last": last, "last_ok": last_ok}))
+    env = dict(os.environ, HAVORA_HOME=str(tmp_path), HAVORA_CHAT_SYNC_STATE=str(state), HAVORA_CHAT_SYNC_CONF=str(conf),
+               HAVORA_CHAT_PROXY_PORT="1", HAVORA_CHAT_PROXY_TLS="0")
+    (tmp_path / "status.env").write_text("MATRIX_HOST=m\nACCOUNT_HOST=a\nCHAT_HOST=c\nCALL_HOST=k\nSERVER_NAME=s\n")
+    out = subprocess.run([str(ROOT / "module/bin/status")], capture_output=True, text=True, env=env).stdout
+    return next(line for line in out.splitlines() if '"Chat-Abgleich"' in line)
+
+
+def test_status_sync(tmp_path):
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat(timespec="seconds")
+    assert status(tmp_path).startswith("0 ")
+    assert status(tmp_path, conf_age=3600).startswith("1 ")
+    good = {"ok": True, "time": now, "users": 3, "bots": 1, "rooms": {"r": {}}, "conflicts": []}
+    assert status(tmp_path, good).startswith('0 "Chat-Abgleich" - Abgleich mit dem AD')
+    assert "3 Nutzer, 1 Bots, 1 Räume" in status(tmp_path, good)
+    assert status(tmp_path, dict(good, conflicts=["emil"])).startswith("1 ")
+    assert "@emil" in status(tmp_path, dict(good, conflicts=["emil"]))
+    assert status(tmp_path, dict(good, time=old)).startswith("1 ")
+    assert status(tmp_path, dict(good, ok=False, error="MAS weg")).startswith("2 ")
+    # Einzelner Fehlschlag nach einem erfolgreichen Lauf: nur WARN
+    assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=now).startswith("1 ")
+    assert status(tmp_path, dict(good, ok=False, error="MAS weg"), last_ok=old).startswith("2 ")

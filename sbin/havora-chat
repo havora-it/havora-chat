@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""havora-chat: Föderation des Chats schalten (Modul chat, havora-chat).
+"""havora-chat: Föderation schalten, Abgleich mit dem AD, Tokens für Bots (Modul chat).
 
 Ändert chat.federation in der Antwortdatei (dieselbe Quelle wie sonst,
 kein Sonderzustand), prüft sie mit havora validate und wendet sie mit
@@ -12,6 +12,10 @@ bleiben zeilengenau erhalten, Kommentare im Abschnitt chat gehen verloren.
     havora-chat federation allowlist [SERVER …]
     havora-chat federation allow SERVER …
     havora-chat federation deny SERVER …
+    havora-chat sync [--dry-run]
+    havora-chat bot token NAME [--days N] [--label TEXT]
+    havora-chat bot list NAME
+    havora-chat bot revoke NAME
 
 Details: havora-chat(8).
 """
@@ -27,6 +31,7 @@ import sys
 from pathlib import Path
 
 CORE = "/usr/share/havora-core"
+AD_SYNC = os.environ.get("HAVORA_CHAT_AD_SYNC", "/usr/share/havora/modules/chat/bin/ad-sync")
 CONFIG = "/var/lib/havora/havora.yaml"
 SERVER = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:[0-9]{1,5})?$")
 MODES = ("off", "allowlist", "open")
@@ -182,6 +187,49 @@ def modify(args):
     return run(["havora", "apply", "-c", args.config])
 
 
+def ad_sync():
+    """bin/ad-sync des Moduls als Bibliothek."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("havora_chat_ad_sync", AD_SYNC)
+    spec = importlib.util.spec_from_loader("havora_chat_ad_sync", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def sync_cmd(args):
+    mod = ad_sync()
+    return mod.main(["sync"] + (["--dry-run"] if args.dry_run else []))
+
+
+def bot_cmd(args):
+    mod = ad_sync()
+    try:
+        conf = mod.load_conf()
+        if args.action == "token":
+            mxid, device, token, expires = mod.bot_token(conf, args.name, args.days, args.label)
+            print(f"Matrix-Konto: {mxid}")
+            print(f"Homeserver:   {conf.get('matrix_url', '')}")
+            print(f"Gerät:        {device}")
+            print(f"Gültig bis:   {expires or 'unbegrenzt (bis zum Widerruf oder bis das AD-Konto gesperrt wird)'}")
+            print(f"Token:        {token}")
+            print("Das Token wird nur jetzt angezeigt. Widerrufen: havora-chat bot revoke " + args.name)
+        elif args.action == "list":
+            mxid, sessions = mod.bot_sessions(conf, args.name)
+            print(f"{mxid}: {len(sessions)} aktive(s) Token")
+            for sid, s in sessions:
+                print(f"  {sid}  {s.get('human_name')}  angelegt {s.get('created_at')}  "
+                      f"gültig bis {s.get('expires_at') or 'unbegrenzt'}  zuletzt {s.get('last_active_at') or '-'}")
+        else:
+            mxid, count = mod.bot_revoke(conf, args.name)
+            print(f"{mxid}: {count} Token widerrufen")
+    except (mod.SyncError, OSError, ValueError) as e:
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="havora-chat", description="Chat (Matrix) von Havora Workspace verwalten")
     p.add_argument("-c", "--config", default=CONFIG, help=f"Antwortdatei (Standard: {CONFIG})")
@@ -191,10 +239,21 @@ def main(argv=None):
     f.add_argument("servers", nargs="*", metavar="SERVER", help="Matrix-Servername (server_name), z. B. partner.de")
     f.add_argument("-y", "--yes", action="store_true", help="ohne Rückfrage anwenden")
     f.add_argument("--no-apply", action="store_true", help="nur die Antwortdatei ändern")
+    sy = sub.add_parser("sync", help="jetzt mit dem AD abgleichen (sonst alle 15 min)")
+    sy.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
+    b = sub.add_parser("bot", help="Tokens für Bots und Dienstkonten (chat.access.bot_groups)")
+    b.add_argument("action", choices=("token", "list", "revoke"))
+    b.add_argument("name", help="AD-Konto des Bots (sAMAccountName)")
+    b.add_argument("--days", type=int, help="Token läuft nach so vielen Tagen ab (Standard: nie)")
+    b.add_argument("--label", help="Zweck des Tokens, z. B. Benachrichtigungen Dateiablage")
     args = p.parse_args(argv)
     if os.geteuid() != 0:
         print("FEHLER havora-chat braucht root (Antwortdatei unter /var/lib/havora)", file=sys.stderr)
         return 1
+    if args.command == "sync":
+        return sync_cmd(args)
+    if args.command == "bot":
+        return bot_cmd(args)
     try:
         return status(args) if args.action == "status" else modify(args)
     except Error as e:

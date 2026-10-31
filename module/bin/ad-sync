@@ -1,0 +1,750 @@
+#!/usr/bin/python3
+"""Chat (havora-chat) mit dem Samba AD abgleichen (als root).
+
+Das AD ist die einzige Quelle dafür, wer chatten darf (Entscheidung
+Thorsten 2026-10-31):
+
+- Chatten darf nur, wer Mitglied von chat.access.user_groups ist (auch
+  verschachtelt); Bots bzw. Dienstkonten stehen in chat.access.bot_groups
+  und melden sich nur per Token an (havora-chat bot token).
+- Jedes Matrix-Konto hängt an genau einem AD-Konto: Subject der
+  Verknüpfung in MAS ist "<nutzername>:<whenCreated>" (wie das Template in
+  mas.yaml aus den Claims von Authelia). Ein gelöschtes und gleichnamig neu
+  angelegtes AD-Konto hat ein anderes whenCreated und bekommt nie das alte
+  Matrix-Konto; der Name bleibt belegt (Konflikt, Hinweis an den Admin).
+- AD-Konto deaktiviert, abgelaufen, gelöscht oder nicht mehr in den
+  Gruppen: Matrix-Konto in MAS sperren (lock, umkehrbar; nicht deactivate,
+  das verlässt alle Räume) und alle Sitzungen beenden. Wieder aktiv bzw.
+  wieder in der Gruppe: entsperren (nur Konten, die der Abgleich selbst
+  gesperrt hat).
+- Konten vorab anlegen: Wer chatten darf, bekommt sein Matrix-Konto schon
+  vor der ersten Anmeldung (für Räume aus AD-Gruppen und damit Kollegen
+  ihn finden).
+- Räume aus AD-Gruppen (chat.rooms): Gruppe <präfix>… wird ein Raum des
+  Systemkontos havora-system (Name aus der Beschreibung), Mitglieder mit
+  Matrix-Konto kommen hinein (Admin-API von Synapse), wer die Gruppe
+  verlässt, wird entfernt. Wer selbst gegangen ist, wird nicht wieder
+  hineingezogen.
+
+Ablauf (havora-chat-sync.service, Timer alle 15 Minuten): AD lesen
+(ldbsearch über havora-samba-exec), MAS über die Admin-API (127.0.0.1:8087,
+client_credentials), Synapse über 127.0.0.1:8008 mit einem kurzlebigen
+Token des Systemkontos (wird am Ende widerrufen). Protokoll im Journal,
+Ergebnis für havora status in /var/lib/havora-chat/sync.json.
+
+Aufruf: ad-sync sync [--conf DATEI] [--dry-run]
+"""
+import argparse
+import base64
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+CONF = Path(os.environ.get("HAVORA_CHAT_SYNC_CONF", "/etc/havora/chat-sync.json"))
+STATE = Path(os.environ.get("HAVORA_CHAT_SYNC_STATE", "/var/lib/havora-chat/sync.json"))
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC", "/usr/sbin/havora-samba-exec")
+SAM = "/var/lib/samba/private/sam.ldb"
+IN_CHAIN = "1.2.840.113556.1.4.1941"
+NORMAL_ACCOUNT = "(sAMAccountType=805306368)"
+GROUP = "(objectClass=group)"
+ACCOUNT_ATTRS = ["sAMAccountName", "whenCreated", "objectGUID", "userAccountControl", "accountExpires",
+                 "displayName", "mail"]
+# Localpart wie die Policy von MAS (register.rego) es erlaubt
+LOCALPART = re.compile(r"^[a-z0-9.=_/+-]+$")
+SUBJECT = re.compile(r"^[^:]+:[0-9]{14}\.[0-9]Z$")
+ROOM_STATE = "org.havora.ad_group"
+NEVER_EXPIRES = (0, 9223372036854775807)
+GROUP_DESCRIPTIONS = {
+    "user": "Havora: darf den Chat nutzen (havora-chat)",
+    "bot": "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)",
+}
+
+
+class SyncError(Exception):
+    pass
+
+
+def log(text):
+    print(text, flush=True)
+
+
+# --- AD ----------------------------------------------------------------------
+
+def ldap_escape(value):
+    """Wert in einem LDAP-Filter (RFC 4515)."""
+    return "".join({"\\": r"\5c", "*": r"\2a", "(": r"\28", ")": r"\29", "\0": r"\00"}.get(c, c) for c in value)
+
+
+def parse_ldif(text):
+    """Einträge aus der Ausgabe von ldbsearch: [{attr: [werte]}] (Attribute klein geschrieben)."""
+    entries, current, lines = [], None, []
+    for raw in text.splitlines():
+        if raw.startswith(" ") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    for line in lines:
+        if line.startswith("#") or not line.strip():
+            if current:
+                entries.append(current)
+                current = None
+            continue
+        if line.startswith("dn: ") or line.startswith("dn:: "):
+            if current:
+                entries.append(current)
+            current = {}
+        if current is None or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(":"):
+            value = base64.b64decode(value[1:].strip()).decode("utf-8", "replace")
+        else:
+            value = value.strip()
+        current.setdefault(key.lower(), []).append(value)
+    if current:
+        entries.append(current)
+    return [e for e in entries if "dn" in e]
+
+
+def first(entry, attr):
+    values = entry.get(attr.lower()) or [""]
+    return values[0].strip()
+
+
+def filetime_now():
+    return int((time.time() + 11644473600) * 10_000_000)
+
+
+class Directory:
+    """Samba AD über ldbsearch bzw. samba-tool im Container (havora-samba-exec)."""
+
+    def __init__(self, run=None):
+        self.run = run or self._run
+
+    @staticmethod
+    def _run(*args, check=True):
+        result = subprocess.run([SAMBA_EXEC, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=120)
+        if check and result.returncode != 0:
+            raise SyncError(f"{args[0]} fehlgeschlagen: {(result.stderr or result.stdout).strip()[:300]}")
+        return result.returncode, result.stdout
+
+    def search(self, ldap_filter, attrs):
+        _, out = self.run("ldbsearch", "-H", SAM, ldap_filter, *attrs)
+        return parse_ldif(out)
+
+    def group(self, name):
+        """(dn, Eintrag) der Gruppe mit diesem sAMAccountName oder None."""
+        found = self.search(f"(&{GROUP}(sAMAccountName={ldap_escape(name)}))",
+                            ["sAMAccountName", "description", "objectGUID"])
+        return found[0] if found else None
+
+    def ensure_group(self, name, description):
+        """Gruppe anlegen, falls sie fehlt (leer, Sicherheitsgruppe in CN=Users). True: neu."""
+        if self.group(name):
+            return False
+        self.run("samba-tool", "group", "add", name, f"--description={description}")
+        return True
+
+    def members(self, dn):
+        """Kleingeschriebene sAMAccountName aller Nutzer der Gruppe, auch verschachtelt."""
+        found = self.search(f"(&{NORMAL_ACCOUNT}(memberOf:{IN_CHAIN}:={ldap_escape(dn)}))", ["sAMAccountName"])
+        return {first(e, "sAMAccountName").lower() for e in found if first(e, "sAMAccountName")}
+
+    def accounts(self):
+        """Alle Nutzerkonten: {name klein: {...}}."""
+        result = {}
+        now = filetime_now()
+        for e in self.search(NORMAL_ACCOUNT, ACCOUNT_ATTRS):
+            name = first(e, "sAMAccountName")
+            if not name:
+                continue
+            try:
+                uac = int(first(e, "userAccountControl") or 0)
+            except ValueError:
+                uac = 0
+            try:
+                expires = int(first(e, "accountExpires") or 0)
+            except ValueError:
+                expires = 0
+            expired = expires not in NEVER_EXPIRES and expires < now
+            result[name.lower()] = {
+                "name": name, "created": first(e, "whenCreated"), "guid": first(e, "objectGUID"),
+                "disabled": bool(uac & 2), "expired": expired, "display": first(e, "displayName") or name,
+                "mail": first(e, "mail"),
+            }
+        return result
+
+    def room_groups(self, prefix):
+        found = self.search(f"(&{GROUP}(sAMAccountName={ldap_escape(prefix)}*))",
+                            ["sAMAccountName", "description", "objectGUID"])
+        return [{"dn": first(e, "dn"), "name": first(e, "sAMAccountName"), "guid": first(e, "objectGUID"),
+                 "description": first(e, "description")} for e in found]
+
+
+def subject(account):
+    """Subject der Verknüpfung in MAS: wie claims_imports.subject in mas.yaml."""
+    return f"{account['name'].lower()}:{account['created']}"
+
+
+# --- HTTP (MAS, Synapse) ------------------------------------------------------
+
+def http(method, url, headers=None, body=None, timeout=60):
+    """(Status, JSON bzw. None). Fehlerstatus ohne Ausnahme."""
+    data = None
+    h = {"User-Agent": "havora-chat-sync", "Accept": "application/json"}
+    h.update(headers or {})
+    if body is not None:
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        else:
+            data = body.encode() if isinstance(body, str) else body
+    req = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    try:
+        return status, json.loads(raw) if raw else None
+    except ValueError:
+        return status, {"raw": raw[:200].decode(errors="replace")}
+
+
+class Mas:
+    """Admin-API von MAS (client_credentials, Scope urn:mas:admin)."""
+
+    def __init__(self, conf, transport=http):
+        self.conf = conf
+        self.http = transport
+        self.token = None
+
+    def login(self):
+        basic = base64.b64encode(f"{self.conf['client_id']}:{self.conf['client_secret']}".encode()).decode()
+        status, data = self.http("POST", f"{self.conf['mas']}/oauth2/token",
+                                 {"Authorization": f"Basic {basic}",
+                                  "Content-Type": "application/x-www-form-urlencoded"},
+                                 urllib.parse.urlencode({"grant_type": "client_credentials",
+                                                         "scope": "urn:mas:admin"}))
+        if status != 200 or not data or "access_token" not in data:
+            raise SyncError(f"MAS: kein Token für die Admin-API (HTTP {status} {data})")
+        self.token = data["access_token"]
+
+    def call(self, method, path, body=None, expect=(200, 201, 204)):
+        if self.token is None:
+            self.login()
+        status, data = self.http(method, f"{self.conf['mas_admin']}/api/admin/v1{path}",
+                                 {"Authorization": f"Bearer {self.token}"}, body)
+        if status not in expect:
+            raise SyncError(f"MAS {method} {path.split('?')[0]}: HTTP {status} {data}")
+        return data
+
+    def list(self, path, **params):
+        """Alle Seiten einer Liste: [(id, attributes)]."""
+        query = dict(params)
+        query["page[first]"] = 100
+        url = f"{path}?{urllib.parse.urlencode(query)}"
+        result = []
+        while True:
+            data = self.call("GET", url) or {}
+            items = data.get("data") or []
+            result += [(item["id"], item["attributes"]) for item in items]
+            nxt = (data.get("links") or {}).get("next")
+            if not nxt or not items:
+                return result
+            url = nxt.split("/api/admin/v1", 1)[-1]
+
+    def end_sessions(self, user_id):
+        """Alle Sitzungen eines Kontos beenden (Apps, Element, Browser bei MAS, Tokens). Anzahl."""
+        count = 0
+        for kind, action in (("compat-sessions", "finish"), ("oauth2-sessions", "finish"),
+                             ("user-sessions", "finish")):
+            for sid, _ in self.list(f"/{kind}", **{"filter[user]": user_id, "filter[status]": "active"}):
+                self.call("POST", f"/{kind}/{sid}/{action}")
+                count += 1
+        for sid, _ in self.list("/personal-sessions", **{"filter[actor_user]": user_id,
+                                                          "filter[status]": "active"}):
+            self.call("POST", f"/personal-sessions/{sid}/revoke")
+            count += 1
+        return count
+
+
+class Synapse:
+    """Client- und Admin-API von Synapse mit dem Token des Systemkontos."""
+
+    def __init__(self, conf, token, transport=http):
+        self.base = conf["synapse"]
+        self.token = token
+        self.http = transport
+
+    def call(self, method, path, body=None, expect=(200,)):
+        status, data = self.http(method, f"{self.base}{path}", {"Authorization": f"Bearer {self.token}"}, body)
+        if status not in expect:
+            raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}")
+        return status, data
+
+
+def q(value):
+    return urllib.parse.quote(value, safe="")
+
+
+# --- Abgleich -----------------------------------------------------------------
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+    tmp.chmod(0o600)
+    tmp.replace(STATE)
+
+
+class Sync:
+    def __init__(self, conf, directory, mas, synapse_factory=None, dry_run=False):
+        self.conf = conf
+        self.ad = directory
+        self.mas = mas
+        self.synapse_factory = synapse_factory or (lambda token: Synapse(conf, token))
+        self.dry = dry_run
+        self.result = {"created": [], "locked": [], "unlocked": [], "migrated": [], "conflicts": [],
+                       "skipped": [], "warnings": [], "rooms": {}, "ended_sessions": 0}
+
+    def warn(self, text):
+        log(f"WARNUNG {text}")
+        self.result["warnings"].append(text)
+
+    def act(self, text):
+        log(("(Probelauf) " if self.dry else "") + text)
+        return not self.dry
+
+    # AD: wer darf chatten
+    def wanted(self):
+        groups = {"user": self.conf["user_groups"], "bot": self.conf.get("bot_groups", [])}
+        for kind, names in groups.items():
+            for name in names:
+                if not self.dry and self.ad.ensure_group(name, GROUP_DESCRIPTIONS[kind]):
+                    log(f"AD-Gruppe {name} angelegt (leer)")
+        accounts = self.ad.accounts()
+        if not accounts:
+            raise SyncError("AD liefert keine Nutzerkonten, Abbruch ohne Änderungen")
+        members, missing = {"user": set(), "bot": set()}, []
+        for kind, names in groups.items():
+            for name in names:
+                entry = self.ad.group(name)
+                if entry is None:
+                    missing.append(name)
+                    continue
+                members[kind] |= self.ad.members(first(entry, "dn"))
+        wanted = {}
+        for key, account in accounts.items():
+            kind = "user" if key in members["user"] else "bot" if key in members["bot"] else None
+            if kind and not account["disabled"] and not account["expired"]:
+                wanted[subject(account)] = dict(account, kind=kind)
+        self.result["users"] = sum(1 for a in wanted.values() if a["kind"] == "user")
+        self.result["bots"] = sum(1 for a in wanted.values() if a["kind"] == "bot")
+        return accounts, wanted, missing
+
+    def reason(self, link_subject, accounts):
+        name = link_subject.split(":", 1)[0]
+        account = accounts.get(name)
+        if account is None:
+            return "AD-Konto gelöscht"
+        if subject(account) != link_subject:
+            return "AD-Konto gelöscht, gleichnamiges neues Konto ist ein anderes"
+        if account["disabled"]:
+            return "AD-Konto deaktiviert"
+        if account["expired"]:
+            return "AD-Konto abgelaufen"
+        return "nicht mehr in " + ", ".join(self.conf["user_groups"] + self.conf.get("bot_groups", []))
+
+    def run(self, state):
+        accounts, wanted, missing = self.wanted()
+        provider = self.conf["provider_id"]
+        users = dict(self.mas.list("/users"))
+        by_name = {u["username"]: uid for uid, u in users.items()}
+        links = self.mas.list("/upstream-oauth-links", **{"filter[provider]": provider})
+        locked_by_sync = set(state.get("locked_by_sync", []))
+
+        # Verknüpfungen aus havora-chat 0.1.0 (Subject = sub von Authelia,
+        # hängt am Namen) auf das Subject mit whenCreated umstellen. Annahme:
+        # Das heutige AD-Konto gleichen Namens ist das, mit dem sich der
+        # Nutzer angemeldet hat
+        for lid, link in list(links):
+            if SUBJECT.match(link["subject"]) or link.get("user_id") not in users:
+                continue
+            user = users[link["user_id"]]
+            account = accounts.get(user["username"])
+            if account is None or account["name"].lower() != user["username"]:
+                continue
+            new = subject(account)
+            if self.act(f"Verknüpfung von @{user['username']} auf das AD-Konto (whenCreated "
+                        f"{account['created']}) umgestellt"):
+                self.mas.call("DELETE", f"/upstream-oauth-links/{lid}")
+                self.mas.call("POST", "/upstream-oauth-links", {
+                    "user_id": link["user_id"], "provider_id": provider, "subject": new,
+                    "human_account_name": account["name"]})
+            self.result["migrated"].append(user["username"])
+        if self.result["migrated"] and not self.dry:
+            links = self.mas.list("/upstream-oauth-links", **{"filter[provider]": provider})
+        linked = {link["subject"]: link.get("user_id") for _, link in links}
+
+        # Erlaubte Konten: vorhanden und entsperrt bzw. vorab anlegen
+        for subj, account in sorted(wanted.items()):
+            uid = linked.get(subj)
+            if uid and uid in users:
+                user = users[uid]
+                if user.get("deactivated_at"):
+                    self.warn(f"@{user['username']} ist in MAS deaktiviert (nicht vom Abgleich), bleibt so")
+                elif user.get("locked_at") and uid in locked_by_sync:
+                    if self.act(f"entsperrt @{user['username']} (AD-Konto {account['name']} wieder aktiv "
+                                "und in der Gruppe)"):
+                        self.mas.call("POST", f"/users/{uid}/unlock")
+                    locked_by_sync.discard(uid)
+                    self.result["unlocked"].append(user["username"])
+                continue
+            localpart = account["name"].lower()
+            if not LOCALPART.match(localpart) or localpart.isdigit():
+                self.result["skipped"].append(account["name"])
+                self.warn(f"AD-Konto {account['name']}: kein gültiger Matrix-Name (erlaubt a-z 0-9 . _ = - / +), "
+                          "kein Chat-Konto")
+                continue
+            if localpart in by_name or localpart == self.conf.get("system_user"):
+                self.result["conflicts"].append(localpart)
+                self.warn(f"@{localpart}:{self.conf['server_name']} gehört einem anderen (älteren) Konto; das "
+                          f"AD-Konto {account['name']} (angelegt {account['created']}) bekommt es nie. Anmeldung "
+                          "scheitert, bis der Admin entscheidet (anderer AD-Name oder altes Matrix-Konto "
+                          "freigeben: README von havora-chat)")
+                continue
+            if self.act(f"Konto @{localpart} für AD-Konto {account['name']} vorab angelegt ({account['kind']})"):
+                created = self.mas.call("POST", "/users", {"username": localpart,
+                                                           "displayname": account["display"]}, expect=(201, 200))
+                uid = created["data"]["id"]
+                self.mas.call("POST", "/upstream-oauth-links", {
+                    "user_id": uid, "provider_id": provider, "subject": subj,
+                    "human_account_name": account["name"]}, expect=(201, 200))
+                if account["mail"]:
+                    self.mas.call("POST", "/user-emails", {"user_id": uid, "email": account["mail"]},
+                                  expect=(201, 200, 409))
+                users[uid] = {"username": localpart, "locked_at": None, "deactivated_at": None}
+                linked[subj] = uid
+                by_name[localpart] = uid
+            self.result["created"].append(localpart)
+
+        # Nicht (mehr) erlaubt: sperren und Sitzungen beenden
+        if missing:
+            self.warn("AD-Gruppen fehlen (" + ", ".join(missing) + "): niemand wird gesperrt, bis sie wieder da sind")
+        for subj, uid in sorted(linked.items(), key=lambda x: x[0]):
+            if subj in wanted or not uid or uid not in users or missing:
+                continue
+            user = users[uid]
+            if user.get("deactivated_at"):
+                continue
+            if not user.get("locked_at"):
+                why = self.reason(subj, accounts)
+                if self.act(f"gesperrt @{user['username']}: {why}"):
+                    self.mas.call("POST", f"/users/{uid}/lock")
+                    user["locked_at"] = "jetzt"
+                locked_by_sync.add(uid)
+                self.result["locked"].append(user["username"])
+            if uid in locked_by_sync and not self.dry:
+                ended = self.mas.end_sessions(uid)
+                if ended:
+                    log(f"@{user['username']}: {ended} Sitzung(en) beendet")
+                self.result["ended_sessions"] += ended
+        state["locked_by_sync"] = sorted(locked_by_sync)
+
+        if self.conf.get("rooms", {}).get("enabled", True) and not self.dry:
+            self.rooms(users, linked, wanted, accounts)
+        return self.result
+
+    # --- Räume aus AD-Gruppen ---------------------------------------------
+    def system_token(self, users):
+        """Kurzlebiges Token des Systemkontos (Client- und Admin-API von Synapse). (Token, Sitzung)."""
+        name = self.conf["system_user"]
+        uid = next((i for i, u in users.items() if u["username"] == name), None)
+        if uid is None:
+            created = self.mas.call("POST", "/users", {"username": name, "displayname": "Havora"},
+                                    expect=(201, 200))
+            uid = created["data"]["id"]
+            log(f"Systemkonto @{name} angelegt")
+        if not users.get(uid, {}).get("admin"):
+            self.mas.call("POST", f"/users/{uid}/set-admin", {"admin": True})
+        session = self.mas.call("POST", "/personal-sessions", {
+            "actor_user_id": uid, "human_name": "havora-chat-sync (Räume aus AD-Gruppen)",
+            "scope": "urn:matrix:client:api:* urn:synapse:admin:*", "expires_in": 1800}, expect=(201, 200))
+        return session["data"]["attributes"]["access_token"], session["data"]["id"], uid
+
+    def rooms(self, users, linked, wanted, accounts):
+        prefix = self.conf["rooms"].get("group_prefix", "havora-room-")
+        groups = self.ad.room_groups(prefix)
+        if not groups:
+            self.result["rooms"] = {}
+            return
+        token, session_id, system_uid = self.system_token(users)
+        server = self.conf["server_name"]
+        me = f"@{self.conf['system_user']}:{server}"
+        mx = self.synapse_factory(token)
+        try:
+            self._rooms(mx, me, groups, users, linked, accounts, server)
+        finally:
+            try:
+                self.mas.call("POST", f"/personal-sessions/{session_id}/revoke")
+            except SyncError as e:
+                self.warn(f"Token des Systemkontos nicht widerrufen: {e}")
+
+    def _rooms(self, mx, me, groups, users, linked, accounts, server):
+        # Bestehende Räume des Systemkontos mit Kennzeichen (objectGUID der Gruppe)
+        _, joined = mx.call("GET", "/_matrix/client/v3/joined_rooms")
+        known = {}
+        for room in joined.get("joined_rooms", []):
+            status, data = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/{ROOM_STATE}/",
+                                   expect=(200, 404))
+            if status == 200 and data and data.get("guid"):
+                known[data["guid"]] = room
+        # Matrix-Konten je AD-Name (nur über die Verknüpfung, nie über den Namen allein)
+        account_of = {}
+        for subj, uid in linked.items():
+            name = subj.split(":", 1)[0]
+            acc = accounts.get(name)
+            if uid in users and acc and subject(acc) == subj:
+                account_of[name] = users[uid]
+        seen = set()
+        for group in sorted(groups, key=lambda g: g["name"].lower()):
+            title = group["description"] or group["name"][len(self.conf["rooms"].get("group_prefix", "")):] \
+                or group["name"]
+            seen.add(group["guid"])
+            room = known.get(group["guid"])
+            if room is None:
+                room = self.create_room(mx, me, group, title)
+            else:
+                _, current = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/",
+                                     expect=(200, 404))
+                if (current or {}).get("name") != title:
+                    mx.call("PUT", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/", {"name": title})
+                    log(f"Raum {room}: Name „{title}“ (Beschreibung der AD-Gruppe {group['name']})")
+            info = {"room": room, "name": title, "joined": [], "removed": [], "left_self": []}
+            self.result["rooms"][group["name"]] = info
+            desired = set()
+            for name in self.ad.members(group["dn"]):
+                user = account_of.get(name)
+                if user is None:
+                    continue
+                desired.add(f"@{user['username']}:{server}")
+            _, members = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/members")
+            state = {}
+            for event in members.get("chunk", []):
+                state[event["state_key"]] = (event["content"].get("membership"), event.get("sender"))
+            for mxid in sorted(desired):
+                membership, sender = state.get(mxid, (None, None))
+                if membership in ("join", "invite", "ban"):
+                    continue
+                if membership == "leave" and sender == mxid:
+                    info["left_self"].append(mxid)
+                    continue
+                localpart = mxid[1:].split(":", 1)[0]
+                user = next((u for u in users.values() if u["username"] == localpart), {})
+                if user.get("locked_at"):
+                    continue
+                try:
+                    mx.call("POST", f"/_synapse/admin/v1/join/{q(room)}", {"user_id": mxid})
+                except SyncError as e:
+                    # z. B. Konto gerade erst angelegt, Synapse kennt es noch nicht
+                    self.warn(f"Raum „{title}“: {mxid} nicht hinzugefügt ({e}); nächster Lauf versucht es wieder")
+                    continue
+                log(f"Raum „{title}“: {mxid} hinzugefügt (Mitglied der AD-Gruppe {group['name']})")
+                info["joined"].append(mxid)
+            for mxid, (membership, _) in sorted(state.items()):
+                if mxid == me or mxid in desired or membership not in ("join", "invite"):
+                    continue
+                try:
+                    mx.call("POST", f"/_matrix/client/v3/rooms/{q(room)}/kick",
+                            {"user_id": mxid, "reason": f"nicht mehr in der AD-Gruppe {group['name']}"})
+                except SyncError as e:
+                    self.warn(f"Raum „{title}“: {mxid} nicht entfernt ({e})")
+                    continue
+                log(f"Raum „{title}“: {mxid} entfernt (nicht mehr in der AD-Gruppe {group['name']})")
+                info["removed"].append(mxid)
+        for guid, room in known.items():
+            if guid not in seen:
+                self.warn(f"Raum {room}: AD-Gruppe gibt es nicht mehr; Raum und Mitglieder bleiben unverändert")
+
+    def create_room(self, mx, me, group, title):
+        initial = [{"type": ROOM_STATE, "state_key": "", "content": {"guid": group["guid"], "group": group["name"]}},
+                   {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "shared"}}]
+        if self.conf["rooms"].get("encrypted", True):
+            initial.append({"type": "m.room.encryption", "state_key": "",
+                            "content": {"algorithm": "m.megolm.v1.aes-sha2"}})
+        body = {
+            "preset": "private_chat", "visibility": "private", "name": title,
+            "topic": f"Raum der AD-Gruppe {group['name']}; Mitglieder verwaltet das AD",
+            "initial_state": initial,
+            # Mitglieder verwaltet nur das AD (über das Systemkonto): Einladen,
+            # Entfernen und Raumeinstellungen nur mit Stufe 100
+            "power_level_content_override": {
+                "users": {me: 100}, "users_default": 0, "events_default": 0, "state_default": 100,
+                "invite": 100, "kick": 100, "ban": 100, "redact": 50,
+                "events": {"m.room.name": 100, "m.room.topic": 100, "m.room.avatar": 100,
+                           "m.room.power_levels": 100, "m.room.encryption": 100,
+                           "m.room.history_visibility": 100, "m.room.join_rules": 100,
+                           "m.call.member": 0, "org.matrix.msc3401.call.member": 0, "m.reaction": 0},
+            },
+        }
+        _, data = mx.call("POST", "/_matrix/client/v3/createRoom", body)
+        log(f"Raum „{title}“ für die AD-Gruppe {group['name']} angelegt: {data['room_id']}")
+        return data["room_id"]
+
+
+# --- Bots: Zugang per Token (havora-chat bot …) --------------------------------
+
+def bot_user(conf, directory, mas, name, resync=True):
+    """(AD-Konto, MAS-ID, MAS-Nutzer) eines Bots aus chat.access.bot_groups; legt das Konto bei Bedarf an."""
+    accounts = directory.accounts()
+    account = accounts.get(name.lower())
+    if account is None:
+        raise SyncError(f"kein AD-Konto {name}")
+    members = set()
+    for group in conf.get("bot_groups", []):
+        entry = directory.group(group)
+        if entry:
+            members |= directory.members(first(entry, "dn"))
+    if name.lower() not in members:
+        raise SyncError(f"{account['name']} ist nicht in " + (", ".join(conf.get("bot_groups", [])) or
+                                                              "chat.access.bot_groups (leer)"))
+    if account["disabled"] or account["expired"]:
+        raise SyncError(f"AD-Konto {account['name']} ist deaktiviert bzw. abgelaufen")
+    links = mas.list("/upstream-oauth-links", **{"filter[provider]": conf["provider_id"],
+                                                 "filter[subject]": subject(account)})
+    if not links and resync:
+        log("Bot hat noch kein Matrix-Konto: Abgleich mit dem AD …")
+        result = sync(conf, directory, mas)
+        if not result["ok"]:
+            raise SyncError(f"Abgleich gescheitert: {result.get('error')}")
+        return bot_user(conf, directory, mas, name, resync=False)
+    if not links or not links[0][1].get("user_id"):
+        raise SyncError(f"kein Matrix-Konto für {account['name']} (Name belegt? havora status, Chat-Abgleich)")
+    uid = links[0][1]["user_id"]
+    user = mas.call("GET", f"/users/{uid}")["data"]["attributes"]
+    if user.get("locked_at") or user.get("deactivated_at"):
+        raise SyncError(f"@{user['username']} ist gesperrt")
+    return account, uid, user
+
+
+def bot_token(conf, name, days=None, label=None, directory=None, mas=None):
+    """Neues Token (persönliche Sitzung in MAS mit eigenem Gerät). Gibt (mxid, Gerät, Token, Ablauf) zurück."""
+    directory, mas = directory or Directory(), mas or Mas(conf)
+    account, uid, user = bot_user(conf, directory, mas, name)
+    device = "HAVORABOT" + "".join(c for c in base64.b32encode(os.urandom(10)).decode() if c.isalnum())[:8]
+    body = {"actor_user_id": uid, "human_name": f"Bot {account['name']}" + (f": {label}" if label else ""),
+            "scope": f"urn:matrix:client:api:* urn:matrix:client:device:{device}"}
+    if days:
+        body["expires_in"] = int(days) * 86400
+    data = mas.call("POST", "/personal-sessions", body, expect=(201, 200))["data"]["attributes"]
+    return f"@{user['username']}:{conf['server_name']}", device, data["access_token"], data.get("expires_at")
+
+
+def bot_sessions(conf, name, directory=None, mas=None):
+    """(mxid, [(id, Attribute)]) der aktiven Tokens eines Bots."""
+    directory, mas = directory or Directory(), mas or Mas(conf)
+    _, uid, user = bot_user(conf, directory, mas, name, resync=False)
+    sessions = mas.list("/personal-sessions", **{"filter[actor_user]": uid, "filter[status]": "active"})
+    return f"@{user['username']}:{conf['server_name']}", sessions
+
+
+def bot_revoke(conf, name, directory=None, mas=None):
+    directory, mas = directory or Directory(), mas or Mas(conf)
+    mxid, sessions = bot_sessions(conf, name, directory, mas)
+    for sid, _ in sessions:
+        mas.call("POST", f"/personal-sessions/{sid}/revoke")
+    return mxid, len(sessions)
+
+
+class Lock:
+    """Nur ein Abgleich zur Zeit (Timer und havora-chat sync bzw. bot)."""
+
+    def __init__(self, path=None):
+        self.path = Path(path or os.environ.get("HAVORA_CHAT_SYNC_LOCK", "/run/havora-chat-sync.lock"))
+        self.fd = None
+
+    def __enter__(self):
+        import fcntl
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+
+def sync(conf, directory=None, mas=None, synapse_factory=None, dry_run=False):
+    """Ein Lauf; Ergebnis wird in STATE gespeichert. Gibt das Ergebnis zurück."""
+    with Lock():
+        return _sync(conf, directory, mas, synapse_factory, dry_run)
+
+
+def _sync(conf, directory, mas, synapse_factory, dry_run):
+    state = load_state()
+    started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    runner = Sync(conf, directory or Directory(), mas or Mas(conf), synapse_factory, dry_run)
+    try:
+        result = runner.run(state)
+        result["ok"] = True
+    except (SyncError, OSError, KeyError, ValueError) as e:
+        result = dict(runner.result, ok=False, error=str(e))
+        log(f"FEHLER {e}")
+    result["time"] = started
+    if not dry_run:
+        state["last"] = result
+        if result["ok"]:
+            state["last_ok"] = started
+        save_state(state)
+    return result
+
+
+def load_conf(path=CONF):
+    conf = json.loads(Path(path).read_text())
+    for key in ("server_name", "user_groups", "provider_id", "client_id", "client_secret", "mas", "mas_admin",
+                "synapse", "system_user"):
+        if key not in conf:
+            raise SyncError(f"{path}: {key} fehlt")
+    return conf
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Chat (havora-chat) mit dem Samba AD abgleichen")
+    p.add_argument("command", choices=["sync"])
+    p.add_argument("--conf", default=str(CONF))
+    p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern (ohne Räume)")
+    args = p.parse_args(argv)
+    if os.geteuid() != 0 and "HAVORA_CHAT_SYNC_CONF" not in os.environ:
+        print("ad-sync: nur als root", file=sys.stderr)
+        return 1
+    try:
+        conf = load_conf(args.conf)
+    except (OSError, ValueError, SyncError) as e:
+        print(f"FEHLER {e}", file=sys.stderr)
+        return 1
+    result = sync(conf, dry_run=args.dry_run)
+    summary = (f"{result.get('users', 0)} Nutzer, {result.get('bots', 0)} Bots; neu {len(result['created'])}, "
+               f"gesperrt {len(result['locked'])}, entsperrt {len(result['unlocked'])}, "
+               f"Konflikte {len(result['conflicts'])}, Räume {len(result['rooms'])}")
+    log(("Abgleich fertig: " if result["ok"] else "Abgleich abgebrochen: ") + summary)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

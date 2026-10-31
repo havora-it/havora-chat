@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""Dienste „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“ und
-„Chat-Föderation“ für havora status (module.yaml: status_checks).
+"""Dienste „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“,
+„Chat-Föderation“ und „Chat-Abgleich“ für havora status (module.yaml:
+status_checks).
 
 Liest die Adressen aus $HAVORA_HOME/status.env und fragt nur lesend:
 Synapse direkt (127.0.0.1:8008/health) und über havora-proxy
@@ -8,15 +9,22 @@ Synapse direkt (127.0.0.1:8008/health) und über havora-proxy
 (OpenID-Konfiguration), Element Web direkt (config.json), lk-jwt-service
 (127.0.0.1:8070/healthz) und LiveKit (127.0.0.1:7880). Bei Föderation off
 muss die Server-zu-Server-API über den Proxy zu sein (403). Ausgabe im
-Format des Checkmk-Local-Checks ohne Präfix.
+Format des Checkmk-Local-Checks ohne Präfix. Der Abgleich mit dem AD
+(bin/ad-sync) hinterlässt sein Ergebnis in /var/lib/havora-chat/sync.json.
 """
+import datetime
 import http.client
+import json
 import os
 import socket
 import ssl
 from pathlib import Path
 
 HOME = Path(os.environ.get("HAVORA_HOME", "/srv/hv/chat"))
+SYNC_STATE = Path(os.environ.get("HAVORA_CHAT_SYNC_STATE", "/var/lib/havora-chat/sync.json"))
+SYNC_CONF = Path(os.environ.get("HAVORA_CHAT_SYNC_CONF", "/etc/havora/chat-sync.json"))
+# Timer alle 15 min; älter als eine Stunde: Abgleich hängt bzw. läuft nicht
+SYNC_MAX_AGE = 3600
 TIMEOUT = 8
 # Für Tests: anderer Port statt 443 bzw. HTTP statt HTTPS
 PROXY_PORT = int(os.environ.get("HAVORA_CHAT_PROXY_PORT", "443"))
@@ -59,7 +67,7 @@ def get(host, path, port=None):
 def check(name, fn):
     try:
         state, text = fn()
-    except (OSError, ValueError, http.client.HTTPException, ssl.SSLError) as e:
+    except (OSError, ValueError, KeyError, http.client.HTTPException, ssl.SSLError) as e:
         state, text = 2, f"nicht erreichbar: {e}"
     print(f'{state} "{name}" - {text}')
 
@@ -110,11 +118,43 @@ def main():
             return 2, f"Föderation off, aber Server-zu-Server-API über havora-proxy antwortet {status}"
         return 0, "Föderation off: Server-zu-Server-API zu"
 
+    def ad_sync():
+        now = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            data = json.loads(SYNC_STATE.read_text())
+        except FileNotFoundError:
+            data = {}
+        last = data.get("last")
+        if not last:
+            age = now.timestamp() - SYNC_CONF.stat().st_mtime if SYNC_CONF.exists() else 0
+            if age > 1800:
+                return 1, "noch kein Abgleich mit dem AD (havora-chat-sync.timer aktiv? havora-chat sync)"
+            return 0, "Abgleich mit dem AD folgt in wenigen Minuten"
+        when = datetime.datetime.fromisoformat(last["time"])
+        summary = (f"{last.get('users', 0)} Nutzer, {last.get('bots', 0)} Bots, "
+                   f"{len(last.get('rooms', {}))} Räume aus AD-Gruppen")
+        if not last.get("ok"):
+            # Einzelner Fehlschlag (z. B. Neustart von MAS): WARN; seit über
+            # einer Stunde kein erfolgreicher Lauf: CRIT
+            ok_at = data.get("last_ok")
+            recent = ok_at and (now - datetime.datetime.fromisoformat(ok_at)).total_seconds() <= SYNC_MAX_AGE
+            return (1 if recent else 2), (f"Abgleich mit dem AD gescheitert ({last['time']}): {last.get('error')}"
+                                          + ("" if recent else "; seit über einer Stunde kein erfolgreicher Lauf"))
+        if (now - when).total_seconds() > SYNC_MAX_AGE:
+            return 1, f"letzter Abgleich mit dem AD {last['time']} (älter als eine Stunde): {summary}"
+        conflicts = last.get("conflicts", [])
+        if conflicts:
+            return 1, ("Matrix-Name belegt von einem früheren AD-Konto gleichen Namens: "
+                       + ", ".join("@" + c for c in conflicts) + " (Anmeldung scheitert; README von havora-chat, "
+                       "„Gleichnamige Konten“). " + summary)
+        return 0, f"Abgleich mit dem AD {last['time']}: {summary}"
+
     check("Chat", synapse)
     check("Chat-Anmeldung", mas)
     check("Chat im Browser", element)
     check("Anrufe", calls)
     check("Chat-Föderation", federation)
+    check("Chat-Abgleich", ad_sync)
 
 
 if __name__ == "__main__":
