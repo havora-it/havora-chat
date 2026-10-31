@@ -25,6 +25,15 @@ Thorsten 2026-10-31):
   Matrix-Konto kommen hinein (Admin-API von Synapse), wer die Gruppe
   verlässt, wird entfernt. Wer selbst gegangen ist, wird nicht wieder
   hineingezogen.
+- Anzeigename und Mail aus dem AD nachziehen (Profil in Synapse, Adresse in
+  MAS), nur wenn sie abweichen.
+- Nutzer aus der Antwortdatei (users) einmalig in die erste Gruppe aus
+  chat.access.user_groups aufnehmen; nie wieder hinzufügen, wenn ein Admin
+  sie herausnimmt, und nie entfernen.
+- Bots der Module (module.yaml: chat_bot, havora-core >= 0.14.0): Konto
+  @havora-bot-<modul> ohne AD-Konto, Token (90 Tage) als JSON beim
+  Dienstnutzer des Moduls, nach 60 Tagen erneuert. Ablauf aller Bot-Tokens
+  für havora status (WARN 30 Tage vorher).
 
 Ablauf (havora-chat-sync.service, Timer alle 15 Minuten): AD lesen
 (ldbsearch über havora-samba-exec), MAS über die Admin-API (127.0.0.1:8087,
@@ -39,6 +48,7 @@ import base64
 import datetime
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -62,6 +72,16 @@ LOCALPART = re.compile(r"^[a-z0-9.=_/+-]+$")
 SUBJECT = re.compile(r"^[^:]+:[0-9]{14}\.[0-9]Z$")
 ROOM_STATE = "org.havora.ad_group"
 NEVER_EXPIRES = (0, 9223372036854775807)
+# Bots der Module: Konten ohne AD-Konto, Präfix für SSO gesperrt (mas.yaml)
+BOT_PREFIX = "havora-bot-"
+MODULE_TOKEN_DAYS = 90
+MODULE_TOKEN_RENEW_DAYS = 60
+# Tokens von Hand (havora-chat bot token): Standardlaufzeit
+MANUAL_TOKEN_DAYS = 365
+TOKEN_FILE = "token.json"
+# Bots der Module: vorübergehende Fehler im selben Lauf wiederholen
+BOT_ATTEMPTS = 3
+BOT_RETRY_SECONDS = 30
 GROUP_DESCRIPTIONS = {
     "user": "Havora: darf den Chat nutzen (havora-chat)",
     "bot": "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)",
@@ -69,11 +89,34 @@ GROUP_DESCRIPTIONS = {
 
 
 class SyncError(Exception):
-    pass
+    def __init__(self, text, transient=False):
+        super().__init__(text)
+        # vorübergehend (HTTP 5xx, z. B. Synapse startet gerade neu)
+        self.transient = transient
 
 
 def log(text):
     print(text, flush=True)
+
+
+def now():
+    """Jetzt (UTC); HAVORA_CHAT_SYNC_NOW (ISO 8601) simuliert eine andere Zeit (Tests)."""
+    fake = os.environ.get("HAVORA_CHAT_SYNC_NOW")
+    if fake:
+        return parse_time(fake)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def parse_time(value):
+    """ISO 8601 von MAS (auch mit Z) → datetime mit Zeitzone; None bleibt None."""
+    if not value:
+        return None
+    t = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def iso(t):
+    return t.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 # --- AD ----------------------------------------------------------------------
@@ -153,6 +196,9 @@ class Directory:
             return False
         self.run("samba-tool", "group", "add", name, f"--description={description}")
         return True
+
+    def add_member(self, group, name):
+        self.run("samba-tool", "group", "addmembers", group, name)
 
     def members(self, dn):
         """Kleingeschriebene sAMAccountName aller Nutzer der Gruppe, auch verschachtelt."""
@@ -245,7 +291,7 @@ class Mas:
         status, data = self.http(method, f"{self.conf['mas_admin']}/api/admin/v1{path}",
                                  {"Authorization": f"Bearer {self.token}"}, body)
         if status not in expect:
-            raise SyncError(f"MAS {method} {path.split('?')[0]}: HTTP {status} {data}")
+            raise SyncError(f"MAS {method} {path.split('?')[0]}: HTTP {status} {data}", transient=status >= 500)
         return data
 
     def list(self, path, **params):
@@ -294,7 +340,7 @@ class Synapse:
             # Ratenbegrenzung von Synapse: warten wie verlangt
             time.sleep(min(((data or {}).get("retry_after_ms") or 1000) / 1000, 30))
         if status not in expect:
-            raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}")
+            raise SyncError(f"Synapse {method} {path.split('?')[0]}: HTTP {status} {data}", transient=status >= 500)
         return status, data
 
 
@@ -324,10 +370,16 @@ class Sync:
         self.conf = conf
         self.ad = directory
         self.mas = mas
-        self.synapse_factory = synapse_factory or (lambda token: Synapse(conf, token))
+        self.synapse_factory = synapse_factory or (lambda token: Synapse(conf, token, transport=mas.http))
         self.dry = dry_run
         self.result = {"created": [], "locked": [], "unlocked": [], "migrated": [], "conflicts": [],
-                       "skipped": [], "warnings": [], "rooms": {}, "ended_sessions": 0}
+                       "skipped": [], "warnings": [], "rooms": {}, "ended_sessions": 0, "profiles": [],
+                       "answer_users_added": [], "module_bots": {}, "bot_errors": [], "tokens": []}
+        # Sitzung des Systemkontos (Client- und Admin-API von Synapse), nur
+        # für einen Lauf
+        self._mx = None
+        self._system_session = None
+        self.restart = self._restart
 
     def warn(self, text):
         log(f"WARNUNG {text}")
@@ -338,7 +390,7 @@ class Sync:
         return not self.dry
 
     # AD: wer darf chatten
-    def wanted(self):
+    def wanted(self, state=None):
         groups = {"user": self.conf["user_groups"], "bot": self.conf.get("bot_groups", [])}
         for kind, names in groups.items():
             for name in names:
@@ -355,6 +407,7 @@ class Sync:
                     missing.append(name)
                     continue
                 members[kind] |= self.ad.members(first(entry, "dn"))
+        self.answer_users(state if state is not None else {}, accounts, members["user"])
         wanted = {}
         for key, account in accounts.items():
             kind = "user" if key in members["user"] else "bot" if key in members["bot"] else None
@@ -363,6 +416,36 @@ class Sync:
         self.result["users"] = sum(1 for a in wanted.values() if a["kind"] == "user")
         self.result["bots"] = sum(1 for a in wanted.values() if a["kind"] == "bot")
         return accounts, wanted, missing
+
+    def answer_users(self, state, accounts, members):
+        """Nutzer aus der Antwortdatei einmalig in die erste Gruppe aus user_groups aufnehmen.
+
+        Je AD-Konto (Name und whenCreated) nur einmal: Nimmt ein Admin es
+        später heraus, bleibt es draußen. Entfernt wird nie. Fehlt das
+        AD-Konto noch, folgt die Aufnahme, sobald es da ist.
+        """
+        names = self.conf.get("answer_users") or []
+        target = self.conf["user_groups"][0]
+        if not names or self.ad.group(target) is None:
+            return
+        done = set(state.get("answer_users_added", []))
+        for name in names:
+            account = accounts.get(name.lower())
+            if account is None:
+                continue
+            subj = subject(account)
+            if subj in done:
+                continue
+            if name.lower() not in members:
+                if self.act(f"AD-Konto {account['name']} aus der Antwortdatei (users) in {target} aufgenommen "
+                            "(einmalig; nimmt ein Admin es heraus, bleibt es draußen)"):
+                    self.ad.add_member(target, account["name"])
+                members.add(name.lower())
+                self.result["answer_users_added"].append(account["name"])
+            if not self.dry:
+                done.add(subj)
+        if not self.dry:
+            state["answer_users_added"] = sorted(done)
 
     def reason(self, link_subject, accounts):
         name = link_subject.split(":", 1)[0]
@@ -378,7 +461,13 @@ class Sync:
         return "nicht mehr in " + ", ".join(self.conf["user_groups"] + self.conf.get("bot_groups", []))
 
     def run(self, state):
-        accounts, wanted, missing = self.wanted()
+        try:
+            return self._run(state)
+        finally:
+            self.close_system()
+
+    def _run(self, state):
+        accounts, wanted, missing = self.wanted(state)
         provider = self.conf["provider_id"]
         users = dict(self.mas.list("/users"))
         by_name = {u["username"]: uid for uid, u in users.items()}
@@ -428,6 +517,11 @@ class Sync:
                 self.warn(f"AD-Konto {account['name']}: kein gültiger Matrix-Name (erlaubt a-z 0-9 . _ = - / +), "
                           "kein Chat-Konto")
                 continue
+            if localpart.startswith(BOT_PREFIX):
+                self.result["skipped"].append(account["name"])
+                self.warn(f"AD-Konto {account['name']}: Namen mit {BOT_PREFIX} sind den Bots der Module "
+                          "vorbehalten, kein Chat-Konto")
+                continue
             if localpart in by_name or localpart == self.conf.get("system_user"):
                 self.result["conflicts"].append(localpart)
                 self.warn(f"@{localpart}:{self.conf['server_name']} gehört einem anderen (älteren) Konto; das "
@@ -471,6 +565,21 @@ class Sync:
                 if ended:
                     log(f"@{user['username']}: {ended} Sitzung(en) beendet")
                 self.result["ended_sessions"] += ended
+        if not self.dry:
+            # Fehler bei Bots und Profilen halten den Rest nicht auf
+            try:
+                self.module_bots(state, users, by_name, locked_by_sync)
+            except (SyncError, OSError) as e:
+                self.result["bot_errors"].append(str(e))
+                self.warn(f"Bots der Module: {e}")
+            try:
+                self.profiles(users, linked, wanted)
+            except (SyncError, OSError) as e:
+                self.warn(f"Anzeigename und Mail aus dem AD: {e}")
+            try:
+                self.token_overview(users, linked, wanted, state)
+            except (SyncError, OSError) as e:
+                self.warn(f"Übersicht der Bot-Tokens: {e}")
         state["locked_by_sync"] = sorted(locked_by_sync)
 
         if self.conf.get("rooms", {}).get("enabled", True) and not self.dry:
@@ -505,20 +614,204 @@ class Sync:
         if not groups:
             self.result["rooms"] = {}
             return
-        token, session_id, system_uid = self.system_token(users)
         server = self.conf["server_name"]
         me = f"@{self.conf['system_user']}:{server}"
-        mx = self.synapse_factory(token)
-        try:
+        self._rooms(self.mx(users), me, groups, users, linked, accounts, server)
+
+    def mx(self, users):
+        """Synapse mit dem Token des Systemkontos (einmal je Lauf, am Ende widerrufen)."""
+        if self._mx is None:
+            token, self._system_session, _ = self.system_token(users)
+            self._mx = self.synapse_factory(token)
+            me = f"@{self.conf['system_user']}:{self.conf['server_name']}"
             # Systemkonto ohne Ratenbegrenzung (viele Räume und Mitglieder je Lauf)
-            mx.call("POST", f"/_synapse/admin/v1/users/{q(me)}/override_ratelimit",
-                    {"messages_per_second": 0, "burst_count": 0}, expect=(200, 404))
-            self._rooms(mx, me, groups, users, linked, accounts, server)
-        finally:
-            try:
-                self.mas.call("POST", f"/personal-sessions/{session_id}/revoke")
-            except SyncError as e:
-                self.warn(f"Token des Systemkontos nicht widerrufen: {e}")
+            self._mx.call("POST", f"/_synapse/admin/v1/users/{q(me)}/override_ratelimit",
+                          {"messages_per_second": 0, "burst_count": 0}, expect=(200, 404))
+        return self._mx
+
+    def close_system(self):
+        if self._system_session is None:
+            return
+        try:
+            self.mas.call("POST", f"/personal-sessions/{self._system_session}/revoke")
+        except SyncError as e:
+            self.warn(f"Token des Systemkontos nicht widerrufen: {e}")
+        self._mx = self._system_session = None
+
+    # --- Anzeigename und Mail aus dem AD ------------------------------------
+    def profiles(self, users, linked, wanted):
+        """Anzeigename (Profil in Synapse) und Mail (MAS) wie im AD; nur bei Abweichung ändern."""
+        server = self.conf["server_name"]
+        targets = []
+        for subj, account in sorted(wanted.items()):
+            uid = linked.get(subj)
+            if uid in users and not users[uid].get("locked_at") and not users[uid].get("deactivated_at"):
+                targets.append((uid, users[uid]["username"], account["display"], account["mail"] or None))
+        for bot in self.conf.get("module_bots", []):
+            uid = next((i for i, u in users.items() if u["username"] == bot["localpart"]), None)
+            if uid and not users[uid].get("locked_at"):
+                targets.append((uid, bot["localpart"], bot["display_name"], False))
+        if not targets:
+            return
+        mx = self.mx(users)
+        for uid, localpart, display, mail in targets:
+            mxid = f"@{localpart}:{server}"
+            path = f"/_matrix/client/v3/profile/{q(mxid)}/displayname"
+            # 404: Konto gerade erst angelegt, Synapse kennt es noch nicht
+            # (nächster Lauf), oder noch kein Anzeigename gesetzt
+            status, data = mx.call("GET", path, expect=(200, 404))
+            current = (data or {}).get("displayname") if status == 200 else None
+            if current != display and (status == 200 or (data or {}).get("errcode") == "M_NOT_FOUND"
+                                       and self._known_to_synapse(mx, mxid)):
+                mx.call("PUT", path, {"displayname": display})
+                log(f"@{localpart}: Anzeigename „{current or ''}“ → „{display}“ (aus dem AD)")
+                self.result["profiles"].append(localpart)
+            if mail is False:
+                continue
+            emails = self.mas.list("/user-emails", **{"filter[user]": uid})
+            have = {e.get("email", "").lower(): eid for eid, e in emails}
+            want = mail.lower() if mail else None
+            changed = False
+            if want and want not in have:
+                self.mas.call("POST", "/user-emails", {"user_id": uid, "email": mail}, expect=(201, 200, 409))
+                changed = True
+            for address, eid in have.items():
+                if address != want:
+                    self.mas.call("DELETE", f"/user-emails/{eid}", expect=(200, 204, 404))
+                    changed = True
+            if changed:
+                log(f"@{localpart}: Mail {', '.join(sorted(have)) or '(keine)'} → {mail or '(keine)'} (aus dem AD)")
+                if localpart not in self.result["profiles"]:
+                    self.result["profiles"].append(localpart)
+
+    @staticmethod
+    def _known_to_synapse(mx, mxid):
+        status, _ = mx.call("GET", f"/_synapse/admin/v2/users/{q(mxid)}", expect=(200, 404))
+        return status == 200
+
+    # --- Bots der Module ----------------------------------------------------
+    def module_bots(self, state, users, by_name, locked_by_sync):
+        """Konten und Tokens der Bots aus module.yaml (chat_bot); Konten abgeschalteter Module sperren."""
+        bots = {b["localpart"]: b for b in self.conf.get("module_bots", [])}
+        known = state.setdefault("module_bots", {})
+        for localpart, uid in sorted(by_name.items()):
+            if not localpart.startswith(BOT_PREFIX) or localpart in bots:
+                continue
+            user = users[uid]
+            if not user.get("locked_at"):
+                self.mas.call("POST", f"/users/{uid}/lock")
+                user["locked_at"] = "jetzt"
+                locked_by_sync.add(uid)
+                log(f"gesperrt @{localpart}: kein aktives Modul fordert diesen Bot an")
+            if uid in locked_by_sync:
+                ended = self.mas.end_sessions(uid)
+                if ended:
+                    log(f"@{localpart}: {ended} Token widerrufen")
+            known.pop(localpart.removeprefix(BOT_PREFIX), None)
+        for localpart, bot in sorted(bots.items()):
+            for attempt in range(1, BOT_ATTEMPTS + 1):
+                try:
+                    self.module_bot(bot, known, users, by_name, locked_by_sync)
+                    break
+                except (SyncError, OSError, KeyError, ValueError) as e:
+                    # Vorübergehend (MAS bzw. Synapse starten gerade neu):
+                    # gleich noch einmal statt erst im nächsten Lauf
+                    transient = isinstance(e, OSError) or getattr(e, "transient", False)
+                    if transient and attempt < BOT_ATTEMPTS:
+                        log(f"Bot des Moduls {bot['module']}: {e}; neuer Versuch in {BOT_RETRY_SECONDS} s")
+                        time.sleep(BOT_RETRY_SECONDS)
+                        continue
+                    self.result["bot_errors"].append(f"{bot['module']}: {e}")
+                    self.warn(f"Bot des Moduls {bot['module']} (@{localpart}): {e}")
+                    break
+
+    def module_bot(self, bot, known, users, by_name, locked_by_sync):
+        localpart, module = bot["localpart"], bot["module"]
+        uid = by_name.get(localpart)
+        if uid is None:
+            created = self.mas.call("POST", "/users", {"username": localpart, "displayname": bot["display_name"]},
+                                    expect=(201, 200))
+            uid = created["data"]["id"]
+            users[uid] = {"username": localpart, "locked_at": None, "deactivated_at": None}
+            by_name[localpart] = uid
+            log(f"Konto @{localpart} für den Bot des Moduls {module} angelegt")
+        user = users[uid]
+        if user.get("locked_at"):
+            if uid not in locked_by_sync:
+                raise SyncError(f"@{localpart} ist in MAS gesperrt (nicht vom Abgleich), kein Token")
+            self.mas.call("POST", f"/users/{uid}/unlock")
+            user["locked_at"] = None
+            locked_by_sync.discard(uid)
+            log(f"entsperrt @{localpart} (Modul {module} wieder aktiv)")
+        info = {"user_id": f"@{localpart}:{self.conf['server_name']}", "renewed": False}
+        self.result["module_bots"][module] = info
+        current = known.get(module) or {}
+        active = dict(self.mas.list("/personal-sessions", **{"filter[actor_user]": uid, "filter[status]": "active"}))
+        token = read_token(bot)
+        t = now()
+        created = parse_time(current.get("created_at"))
+        why = None
+        if token is None:
+            why = "noch kein Token beim Modul"
+        elif token.get("device_id") != current.get("device_id") or current.get("session") not in active:
+            why = "Token beim Modul passt nicht zum Abgleich (widerrufen oder ersetzt)"
+        elif created is None or (t - created).total_seconds() >= MODULE_TOKEN_RENEW_DAYS * 86400:
+            why = f"Token älter als {MODULE_TOKEN_RENEW_DAYS} Tage"
+        if why is None:
+            info["expires_at"] = current.get("expires_at")
+            return
+        renewal = why.startswith("Token älter")
+        device = "HAVORABOT" + "".join(c for c in base64.b32encode(os.urandom(10)).decode() if c.isalnum())[:8]
+        session = self.mas.call("POST", "/personal-sessions", {
+            "actor_user_id": uid, "human_name": f"Modul {module} (havora-chat, automatisch erneuert)",
+            "scope": f"urn:matrix:client:api:* urn:matrix:client:device:{device}",
+            "expires_in": MODULE_TOKEN_DAYS * 86400}, expect=(201, 200))["data"]
+        attrs = session["attributes"]
+        expires = attrs.get("expires_at") or iso(t + datetime.timedelta(days=MODULE_TOKEN_DAYS))
+        write_token(bot, {"user_id": info["user_id"], "device_id": device, "access_token": attrs["access_token"],
+                          "homeserver": bot["homeserver"], "expires_at": expires, "created_at": iso(t)})
+        known[module] = {"session": session["id"], "device_id": device, "created_at": iso(t), "expires_at": expires}
+        info.update(renewed=True, expires_at=expires)
+        log(f"Bot des Moduls {module}: neues Token ({why}), gültig bis {expires}, Gerät {device}")
+        if bot.get("restart"):
+            self.restart(bot)
+        # Das vorige Token gilt bei einer regulären Erneuerung bis zu seinem
+        # Ablauf weiter (der Dienst liest das neue spätestens beim Neustart),
+        # alle älteren werden widerrufen
+        keep = {session["id"]} | ({current.get("session")} if renewal else set())
+        for sid in active:
+            if sid not in keep:
+                self.mas.call("POST", f"/personal-sessions/{sid}/revoke")
+                log(f"Bot des Moduls {module}: altes Token {sid} widerrufen")
+
+    @staticmethod
+    def _restart(bot):
+        units = bot["restart"]
+        result = subprocess.run(["systemctl", "--user", "-M", f"{bot['owner']}@", "try-restart", *units],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        if result.returncode != 0:
+            raise SyncError(f"Neustart von {', '.join(units)} bei {bot['owner']}: "
+                            f"{(result.stderr or result.stdout).strip()[:200]}")
+        log(f"Bot des Moduls {bot['module']}: {', '.join(units)} neu gestartet")
+
+    # --- Ablauf der Bot-Tokens ----------------------------------------------
+    def token_overview(self, users, linked, wanted, state):
+        """Aktive Tokens der Bots mit Ablauf (havora status warnt 30 Tage vorher)."""
+        tokens = []
+        for subj, account in sorted(wanted.items()):
+            uid = linked.get(subj)
+            if account["kind"] != "bot" or uid not in users:
+                continue
+            for sid, s in self.mas.list("/personal-sessions", **{"filter[actor_user]": uid,
+                                                                  "filter[status]": "active"}):
+                tokens.append({"bot": users[uid]["username"], "label": s.get("human_name"),
+                               "expires_at": s.get("expires_at"), "module": None})
+        # Bots der Module: nur das aktuelle Token (das vorige läuft nach der
+        # Erneuerung absichtlich aus)
+        for module, entry in sorted(state.get("module_bots", {}).items()):
+            tokens.append({"bot": BOT_PREFIX + module, "label": f"Modul {module}", "expires_at": entry.get("expires_at"),
+                           "module": module})
+        self.result["tokens"] = tokens
 
     def _rooms(self, mx, me, groups, users, linked, accounts, server):
         # Bestehende Räume des Systemkontos mit Kennzeichen (objectGUID der Gruppe)
@@ -624,6 +917,66 @@ class Sync:
         return data["room_id"]
 
 
+# --- Tokendatei der Bots der Module --------------------------------------------
+
+def _bot_dir(bot, create):
+    """Dateideskriptor von <home>/chat-bot, ohne Symlinks zu folgen (das Home gehört dem Dienstnutzer)."""
+    directory = Path(bot["directory"])
+    home = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if create:
+            try:
+                os.mkdir(directory.name, 0o700, dir_fd=home)
+            except FileExistsError:
+                pass
+        return os.open(directory.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home)
+    finally:
+        os.close(home)
+
+
+def read_token(bot):
+    """Inhalt von token.json beim Modul oder None (fehlt bzw. unlesbar)."""
+    try:
+        dfd = _bot_dir(bot, create=False)
+    except OSError:
+        return None
+    try:
+        fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+        with os.fdopen(fd) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) and data.get("access_token") else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(dfd)
+
+
+def write_token(bot, payload):
+    """token.json atomar beim Dienstnutzer des Moduls ablegen (Verzeichnis 0700, Datei 0600)."""
+    owner = pwd.getpwnam(bot["owner"])
+    if not Path(bot["directory"]).parent.is_dir():
+        raise SyncError(f"{Path(bot['directory']).parent} fehlt (Modul eingerichtet und entsperrt?)")
+    dfd = _bot_dir(bot, create=True)
+    try:
+        os.fchown(dfd, owner.pw_uid, owner.pw_gid)
+        os.fchmod(dfd, 0o700)
+        tmp = f".{TOKEN_FILE}.neu"
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        with os.fdopen(fd, "w") as f:
+            os.fchown(f.fileno(), owner.pw_uid, owner.pw_gid)
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, TOKEN_FILE, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
 # --- Bots: Zugang per Token (havora-chat bot …) --------------------------------
 
 def bot_user(conf, directory, mas, name, resync=True):
@@ -660,7 +1013,12 @@ def bot_user(conf, directory, mas, name, resync=True):
 
 
 def bot_token(conf, name, days=None, label=None, directory=None, mas=None):
-    """Neues Token (persönliche Sitzung in MAS mit eigenem Gerät). Gibt (mxid, Gerät, Token, Ablauf) zurück."""
+    """Neues Token (persönliche Sitzung in MAS mit eigenem Gerät). Gibt (mxid, Gerät, Token, Ablauf) zurück.
+
+    days: Laufzeit in Tagen, Standard MANUAL_TOKEN_DAYS; 0 = unbegrenzt.
+    """
+    if days is None:
+        days = MANUAL_TOKEN_DAYS
     directory, mas = directory or Directory(), mas or Mas(conf)
     account, uid, user = bot_user(conf, directory, mas, name)
     device = "HAVORABOT" + "".join(c for c in base64.b32encode(os.urandom(10)).decode() if c.isalnum())[:8]
@@ -743,7 +1101,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Chat (havora-chat) mit dem Samba AD abgleichen")
     p.add_argument("command", choices=["sync"])
     p.add_argument("--conf", default=str(CONF))
-    p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern (ohne Räume)")
+    p.add_argument("--dry-run", action="store_true",
+                   help="nur anzeigen, nichts ändern (ohne Räume, Anzeigenamen, Mail und Bots der Module)")
     args = p.parse_args(argv)
     if os.geteuid() != 0 and "HAVORA_CHAT_SYNC_CONF" not in os.environ:
         print("ad-sync: nur als root", file=sys.stderr)
@@ -756,7 +1115,8 @@ def main(argv=None):
     result = sync(conf, dry_run=args.dry_run)
     summary = (f"{result.get('users', 0)} Nutzer, {result.get('bots', 0)} Bots; neu {len(result['created'])}, "
                f"gesperrt {len(result['locked'])}, entsperrt {len(result['unlocked'])}, "
-               f"Konflikte {len(result['conflicts'])}, Räume {len(result['rooms'])}")
+               f"Konflikte {len(result['conflicts'])}, Räume {len(result['rooms'])}, "
+               f"Profile {len(result['profiles'])}, Bots der Module {len(result['module_bots'])}")
     log(("Abgleich fertig: " if result["ok"] else "Abgleich abgebrochen: ") + summary)
     return 0 if result["ok"] else 1
 

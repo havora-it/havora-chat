@@ -44,8 +44,9 @@ smtp:
   sender: "Havora <noreply@e2e.example.org>"
 # Minimalausstattung mit Virenscanner (Entscheidung des Kunden)
 antivirus: {enabled: true}
-# vectortest: Test-Modul mit Datenbank und pgvector (tests/vm/vectortest)
-modules: {optional: [vectortest]}
+# vectortest: Test-Modul mit Datenbank und pgvector (tests/vm/vectortest);
+# bottest: Test-Modul mit Chat-Bot (tests/vm/bottest)
+modules: {optional: [vectortest, bottest]}
 # Chat mit Standardwerten: Föderation off, Zugang havora-chat-users, Bots
 # havora-chat-bots, Räume aus havora-room-*
 chat: {}

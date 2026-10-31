@@ -5,6 +5,8 @@ After=havora-unlock.service
 # Nur mit entsperrten Daten (Home von hv-chat, AD)
 ConditionPathIsMountPoint=/srv/hv/chat
 ConditionPathExists=/etc/havora/chat-sync.json
+StartLimitIntervalSec=1h
+StartLimitBurst=10
 
 [Service]
 Type=oneshot
@@ -12,3 +14,7 @@ ExecStart=/usr/share/havora/modules/chat/bin/ad-sync sync
 StateDirectory=havora-chat
 StateDirectoryMode=0700
 TimeoutStartSec=900
+# Gescheiterter Lauf (z. B. MAS startet gerade neu): nach einer Minute noch
+# einmal statt erst mit dem nächsten Timer-Lauf in 15 min
+Restart=on-failure
+RestartSec=1min

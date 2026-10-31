@@ -78,10 +78,11 @@ policy:
   data:
     admin_clients: [01K8HAVRA0CHAT0SYNC0000000]
     registration:
-      # Systemkonto des Abgleichs (Räume aus AD-Gruppen); kein AD-Konto
-      # bekommt diesen Namen
+      # Systemkonto des Abgleichs (Räume aus AD-Gruppen) und Bots der
+      # Module (havora-bot-<modul>); kein AD-Konto bekommt diese Namen
       banned_usernames:
         literals: [havora-system]
+        prefixes: [havora-bot-]
 
 # Keine Passwörter in Matrix: nur Anmeldung über Authelia
 passwords:

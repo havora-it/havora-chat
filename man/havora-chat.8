@@ -105,9 +105,19 @@ Mitglieder mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird
 entfernt.
 .IP \(bu 2
 Fehlende Gruppen aus \fBchat.access\fR legt er leer im AD an.
+.IP \(bu 2
+Anzeigename und Mail aus dem AD nachziehen, nur wenn sie abweichen.
+.IP \(bu 2
+Nutzer aus der Antwortdatei (\fBusers\fR) einmalig in die erste Gruppe aus
+\fBchat.access.user_groups\fR aufnehmen; nimmt ein Admin sie heraus,
+bleiben sie draußen.
+.IP \(bu 2
+Bots der Module (\fBchat_bot\fR in module.yaml): Konto
+\fB@havora-bot-\fR\fImodul\fR, Token (90 Tage) in
+\fI/srv/hv/<modul>/chat-bot/token.json\fR, nach 60 Tagen erneuert.
 .PP
 \fB\-\-dry\-run\fR zeigt die Änderungen an Konten, ohne sie auszuführen
-(ohne Räume).
+(ohne Räume, Anzeigenamen, Mail und Bots der Module).
 .SH BOTS
 Dienstkonten und Bots stehen im AD in einer Gruppe aus
 \fBchat.access.bot_groups\fR (Standard \fBhavora-chat-bots\fR). Sie melden
@@ -115,8 +125,9 @@ sich nie per SSO an, sondern mit einem Token:
 .TP
 .BI "bot token " name
 Neues Token mit eigenem Gerät (persönliche Sitzung in MAS). Es wird nur
-einmal angezeigt. \fB\-\-days\fR begrenzt die Gültigkeit (Standard:
-unbegrenzt), \fB\-\-label\fR nennt den Zweck. Sperrt der Abgleich den Bot
+einmal angezeigt. \fB\-\-days\fR begrenzt die Gültigkeit (Standard: 365
+Tage, \fB0\fR = unbegrenzt; \fBhavora status\fR warnt 30 Tage vor dem
+Ablauf, Dienst „Chat-Bot-Tokens“), \fB\-\-label\fR nennt den Zweck. Sperrt der Abgleich den Bot
 (AD-Konto deaktiviert bzw. nicht mehr in der Gruppe), verfallen alle
 Tokens.
 .TP
@@ -145,7 +156,8 @@ havora-chat federation allowlist partner.de steuerberaterkammer.example
 havora-chat federation deny partner.de --yes
 havora-chat federation off --yes
 havora-chat sync
-havora-chat bot token benachrichtigung --label "Dateiablage" --days 365
+havora-chat bot token kamera --label "Türkamera"
+havora-chat bot token alarm --label "Serverraum" --days 0
 .fi
 .SH SIEHE AUCH
 .BR havora (8),

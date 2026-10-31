@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Dienste „Chat“, „Chat-Anmeldung“, „Chat im Browser“, „Anrufe“,
-„Chat-Föderation“ und „Chat-Abgleich“ für havora status (module.yaml:
+„Chat-Föderation“, „Chat-Abgleich“ und „Chat-Bot-Tokens“ für havora status (module.yaml:
 status_checks).
 
 Liest die Adressen aus $HAVORA_HOME/status.env und fragt nur lesend:
@@ -25,6 +25,8 @@ SYNC_STATE = Path(os.environ.get("HAVORA_CHAT_SYNC_STATE", "/var/lib/havora-chat
 SYNC_CONF = Path(os.environ.get("HAVORA_CHAT_SYNC_CONF", "/etc/havora/chat-sync.json"))
 # Timer alle 15 min; älter als eine Stunde: Abgleich hängt bzw. läuft nicht
 SYNC_MAX_AGE = 3600
+# Bot-Tokens: WARN so viele Tage vor dem Ablauf
+TOKEN_WARN_DAYS = 30
 TIMEOUT = 8
 # Für Tests: anderer Port statt 443 bzw. HTTP statt HTTPS
 PROXY_PORT = int(os.environ.get("HAVORA_CHAT_PROXY_PORT", "443"))
@@ -156,12 +158,45 @@ def main():
             return 1, f"Räume aus AD-Gruppen nicht abgeglichen: {last['room_error']}. {summary}"
         return 0, f"Abgleich mit dem AD {last['time']}: {summary}"
 
+    def bot_tokens():
+        try:
+            last = json.loads(SYNC_STATE.read_text()).get("last") or {}
+        except FileNotFoundError:
+            last = {}
+        if "tokens" not in last:
+            return 0, "noch keine Übersicht (folgt mit dem Abgleich)"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        soon, unlimited, dated = [], 0, []
+        for t in last["tokens"]:
+            if not t.get("expires_at"):
+                unlimited += 1
+                continue
+            when = datetime.datetime.fromisoformat(t["expires_at"].replace("Z", "+00:00"))
+            dated.append(when)
+            if (when - now).total_seconds() <= TOKEN_WARN_DAYS * 86400:
+                days = max(0, int((when - now).total_seconds() // 86400))
+                soon.append(f"{t['bot']} ({t.get('label') or '-'}) in {days} Tagen" if when > now
+                            else f"{t['bot']} ({t.get('label') or '-'}) abgelaufen")
+        errors = last.get("bot_errors") or []
+        summary = f"{len(last['tokens'])} Bot-Tokens"
+        if unlimited:
+            summary += f", davon {unlimited} unbegrenzt"
+        if dated:
+            summary += f", nächster Ablauf {min(dated).date().isoformat()}"
+        if errors:
+            return 1, "Bots der Module: " + "; ".join(errors) + ". " + summary
+        if soon:
+            return 1, ("Token läuft bald ab: " + ", ".join(soon) + " (Bots der Module erneuert der Abgleich; "
+                       "von Hand: havora-chat bot token NAME, dann das alte widerrufen). " + summary)
+        return 0, summary
+
     check("Chat", synapse)
     check("Chat-Anmeldung", mas)
     check("Chat im Browser", element)
     check("Anrufe", calls)
     check("Chat-Föderation", federation)
     check("Chat-Abgleich", ad_sync)
+    check("Chat-Bot-Tokens", bot_tokens)
 
 
 if __name__ == "__main__":
