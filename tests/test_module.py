@@ -263,13 +263,18 @@ def test_quadlet_rules(name):
         assert len(ports) == 1
 
 
+def test_quadlet_mas_reads_config():
+    # mas.yaml ist 0600 hv-chat: lesbar nur für root im Container
+    assert parse(render("havora-chat-mas.container", quadlet=True))["Container"]["User"] == "0:0"
+
+
 def test_quadlet_healthcheck_tools():
     image = "registry.havora-it.de/havora-chat/busybox:1.37"
     for name in ("havora-chat-mas", "havora-chat-lk-jwt"):
         q = parse(render(f"{name}.container", quadlet=True))
         c = q["Container"]
         assert c["Mount"] == f"type=image,source={image},destination=/opt/havora-health,rw=false"
-        assert c["HealthCmd"].startswith("/opt/havora-health/bin/wget ")
+        assert c["HealthCmd"].startswith('["/opt/havora-health/bin/wget", '), "Exec-Form: keine Shell im Image"
         assert q["Service"]["ExecStartPre"] == f"/bin/sh -c 'podman image exists {image} || podman pull -q {image} >/dev/null'"
 
 

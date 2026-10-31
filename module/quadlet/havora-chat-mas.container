@@ -14,6 +14,9 @@ ContainerName=havora-chat-mas
 Network=pasta:--map-host-loopback,169.254.1.3
 AddHost={{ hostname('sso') }}:169.254.1.3
 PublishPort=127.0.0.1:8085:8085/tcp
+# Als root im Container (= hv-chat, ohne Capabilities) statt UID 65532 des
+# Images: nur so ist die Konfiguration lesbar (0600 hv-chat)
+User=0:0
 Volume=%h/mas.yaml:/config/config.yaml:ro
 # Zertifikate des Hosts (Authelia hinter havora-proxy)
 Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
@@ -29,7 +32,8 @@ NoNewPrivileges=true
 DropCapability=all
 LogDriver=journald
 LogOpt=tag=mas
-HealthCmd=/opt/havora-health/bin/wget -q -O /dev/null http://127.0.0.1:8086/health
+# Exec-Form: Das Image hat keine Shell (sonst /bin/sh -c)
+HealthCmd=["/opt/havora-health/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8086/health"]
 HealthInterval=30s
 HealthTimeout=10s
 HealthStartPeriod=60s

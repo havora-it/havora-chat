@@ -126,7 +126,7 @@ check "havora apply" sut "havora apply"
 # Erster Lauf: Synapse und MAS starten evtl. vor den Datenbanken neu
 check "Chat-Container nach dem ersten apply aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-chat@ is-active -q havora-chat-synapse.service && systemctl --user -M hv-chat@ is-active -q havora-chat-mas.service; do sleep 5; done'"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
-check "PostgreSQL healthy, Datenbanken angelegt" sh -c "ssh $ssh_opts root@$ip 'systemctl --user -M hv-db@ is-active havora-db-postgres-accounts.service && journalctl -q CONTAINER_NAME=havora-db-postgres-accounts | grep -c bereit'"
+check "Datenbanken synapse und mas angelegt (Abgleich beim Start von PostgreSQL)" sut "journalctl -q _SYSTEMD_USER_UNIT=havora-db-postgres.service | grep -q 'Datenbank synapse: bereit' && journalctl -q _SYSTEMD_USER_UNIT=havora-db-postgres.service | grep -q 'Datenbank mas: bereit'"
 check "PostgreSQL healthy (havora status --json)" healthy db "postgres"
 check "Synapse, MAS, Element Web, LiveKit, lk-jwt healthy" healthy chat "synapse mas element-web livekit lk-jwt"
 check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"

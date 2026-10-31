@@ -26,7 +26,8 @@ NoNewPrivileges=true
 DropCapability=all
 LogDriver=journald
 LogOpt=tag=lk-jwt
-HealthCmd=/opt/havora-health/bin/wget -q -O /dev/null http://127.0.0.1:8070/healthz
+# Exec-Form: Das Image hat keine Shell (sonst /bin/sh -c)
+HealthCmd=["/opt/havora-health/bin/wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8070/healthz"]
 HealthInterval=30s
 HealthTimeout=10s
 HealthStartPeriod=30s
