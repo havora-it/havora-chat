@@ -563,16 +563,16 @@ class Sync:
             # Fehler bei Bots und Profilen halten den Rest nicht auf
             try:
                 self.module_bots(state, users, by_name, locked_by_sync)
-            except SyncError as e:
+            except (SyncError, OSError) as e:
                 self.result["bot_errors"].append(str(e))
                 self.warn(f"Bots der Module: {e}")
             try:
                 self.profiles(users, linked, wanted)
-            except SyncError as e:
+            except (SyncError, OSError) as e:
                 self.warn(f"Anzeigename und Mail aus dem AD: {e}")
             try:
                 self.token_overview(users, linked, wanted, state)
-            except SyncError as e:
+            except (SyncError, OSError) as e:
                 self.warn(f"Übersicht der Bot-Tokens: {e}")
         state["locked_by_sync"] = sorted(locked_by_sync)
 
