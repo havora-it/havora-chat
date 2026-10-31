@@ -104,6 +104,24 @@ matrix_rtc:
   transports:
     - type: livekit
       livekit_service_url: "https://{{ hostname('call') }}/livekit/jwt"
+{%- if config.turn is defined %}
+
+# TURN für Anrufe zwischen zwei Personen (Element, Element X): coturn von
+# havora-turn. Synapse gibt angemeldeten Nutzern zeitlich begrenzte
+# Zugangsdaten aus (/voip/turnServer), abgeleitet aus dem gemeinsamen Secret
+{%- set turn_host = hostname('turn') %}
+turn_uris:
+  - "turn:{{ turn_host }}:3478?transport=udp"
+  - "turn:{{ turn_host }}:3478?transport=tcp"
+{%- if config.turn.tls_443 %}
+  - "turns:{{ turn_host }}:443?transport=tcp"
+{%- else %}
+  - "turns:{{ turn_host }}:5349?transport=tcp"
+{%- endif %}
+turn_shared_secret: {{ secret('turn_secret') | tojson }}
+turn_user_lifetime: {{ config.turn.credential_lifetime | tojson }}
+turn_allow_guests: false
+{%- endif %}
 {%- if relay %}
 
 # Benachrichtigungen über ungelesene Nachrichten per Mail (smtp)
