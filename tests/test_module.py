@@ -261,6 +261,37 @@ def test_livekit_and_jwt():
     assert jwt["LIVEKIT_FULL_ACCESS_HOMESERVERS"] == "muster.de" and jwt["LIVEKIT_JWT_BIND"] == ":8070"
 
 
+def with_turn(**turn):
+    config = copy.deepcopy(CONFIG)
+    config["turn"] = {"credential_lifetime": "24h", "tls_443": True, **turn}
+    return config
+
+
+def test_turn():
+    """havora-turn installiert: Synapse und LiveKit nutzen coturn mit zeitlich begrenzten Zugangsdaten."""
+    syn = yaml.safe_load(render("synapse.yaml.j2", with_turn()))
+    assert syn["turn_uris"] == ["turn:turn.muster.de:3478?transport=udp", "turn:turn.muster.de:3478?transport=tcp",
+                                "turns:turn.muster.de:443?transport=tcp"]
+    assert syn["turn_shared_secret"] == "geheim-turn_secret" and syn["turn_user_lifetime"] == "24h"
+    assert syn["turn_allow_guests"] is False
+    lk = yaml.safe_load(render("livekit.yaml.j2", with_turn()))
+    assert lk["turn"]["enabled"] is False
+    assert [(t["protocol"], t["port"]) for t in lk["rtc"]["turn_servers"]] == [("udp", 3478), ("tcp", 3478),
+                                                                              ("tls", 443)]
+    assert all(t["host"] == "turn.muster.de" and t["secret"] == "geheim-turn_secret" and t["ttl"] == 86400
+               for t in lk["rtc"]["turn_servers"])
+    # Ohne 443: TLS auf 5349; LiveKit höchstens 24h
+    syn = yaml.safe_load(render("synapse.yaml.j2", with_turn(tls_443=False, credential_lifetime="2d")))
+    assert syn["turn_uris"][-1] == "turns:turn.muster.de:5349?transport=tcp" and syn["turn_user_lifetime"] == "2d"
+    lk = yaml.safe_load(render("livekit.yaml.j2", with_turn(tls_443=False, credential_lifetime="2d")))
+    assert lk["rtc"]["turn_servers"][-1]["port"] == 5349 and lk["rtc"]["turn_servers"][0]["ttl"] == 86400
+    lk = yaml.safe_load(render("livekit.yaml.j2", with_turn(credential_lifetime="90m")))
+    assert lk["rtc"]["turn_servers"][0]["ttl"] == 5400
+    # Ohne havora-turn: nichts davon
+    assert "turn_uris" not in yaml.safe_load(render("synapse.yaml.j2"))
+    assert "turn_servers" not in yaml.safe_load(render("livekit.yaml.j2"))["rtc"]
+
+
 def test_firewall_snippet():
     text = render("chat.nft.j2")
     assert "add element inet host public_tcp { 7881 }" in text

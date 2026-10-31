@@ -1,3 +1,14 @@
+havora-chat (0.3.0) unstable; urgency=medium
+
+  * TURN mit havora-turn (coturn), sobald es installiert ist: Synapse gibt
+    zeitlich begrenzte Zugangsdaten aus (turn_uris für UDP/TCP 3478 und
+    TLS über 443 bzw. 5349, turn_shared_secret, turn_user_lifetime aus
+    turn.credential_lifetime), LiveKit trägt coturn in rtc.turn_servers
+    mit Secret und TTL (höchstens 24h) ein; das eingebaute TURN von
+    LiveKit bleibt aus. Recommends: havora-turn.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 31 Oct 2026 20:50:00 +0100
+
 havora-chat (0.2.0) unstable; urgency=medium
 
   * Zugang nur über AD-Gruppen (Entscheidung 2026-10-31): chatten darf,

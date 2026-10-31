@@ -16,6 +16,22 @@ rtc:
 {%- if call.node_ip is defined %}
   node_ip: {{ call.node_ip | tojson }}
 {%- endif %}
+{%- if config.turn is defined %}
+  # TURN für Teilnehmer, die LiveKit weder per UDP noch per TCP erreichen
+  # (nur 443 offen): coturn von havora-turn statt des eingebauten TURN.
+  # LiveKit gibt je Teilnehmer zeitlich begrenzte Zugangsdaten aus dem
+  # gemeinsamen Secret aus (TTL höchstens 24h, LiveKit begrenzt selbst)
+{%- set lifetime = config.turn.credential_lifetime %}
+{%- set ttl = lifetime[:-1] | int * {"m": 60, "h": 3600, "d": 86400}[lifetime[-1]] %}
+  turn_servers:
+{%- for protocol, port in [("udp", 3478), ("tcp", 3478), ("tls", 443 if config.turn.tls_443 else 5349)] %}
+    - host: {{ hostname('turn') | tojson }}
+      port: {{ port }}
+      protocol: {{ protocol }}
+      secret: {{ secret('turn_secret') | tojson }}
+      ttl: {{ [ttl, 86400] | min }}
+{%- endfor %}
+{%- endif %}
 keys:
   havora: {{ secret('livekit_secret') | tojson }}
 room:
@@ -26,6 +42,7 @@ webhook:
   api_key: havora
   urls:
     - "http://127.0.0.1:8070/sfu_webhook"
+# Eingebautes TURN aus: TURN macht coturn (havora-turn, rtc.turn_servers)
 turn:
   enabled: false
 logging:
