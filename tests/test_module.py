@@ -500,6 +500,14 @@ def test_quadlet_lk_jwt_reaches_proxy():
         assert f"AddHost={name}:169.254.1.3" in text
 
 
+def test_quadlet_synapse_trusts_host_certificates():
+    # Mail über Stalwart mit STARTTLS: Synapse prüft das Zertifikat gegen die
+    # Zertifikate des Hosts (auch eine eigene CA)
+    text = render("havora-chat-synapse.container", quadlet=True)
+    assert "Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro" in text
+    assert "Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" in text
+
+
 def test_quadlet_mas_reads_config():
     # mas.yaml ist 0600 hv-chat: lesbar nur für root im Container
     assert parse(render("havora-chat-mas.container", quadlet=True))["Container"]["User"] == "0:0"
