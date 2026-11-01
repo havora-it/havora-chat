@@ -13,6 +13,16 @@ havora-chat (0.4.0) unstable; urgency=medium
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 18:00:00 +0100
 
+havora-chat (0.3.2) unstable; urgency=medium
+
+  * Synapse bindet die Zertifikate des Hosts ein (wie MAS und lk-jwt):
+    Beim Mailversand über Stalwart (STARTTLS) scheiterte die Prüfung des
+    Zertifikats bei eigener CA, Synapse hing dabei still, die
+    Benachrichtigungen über ungelesene Nachrichten kamen nie an
+    (Gesamt-E2E).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 13:00:00 +0100
+
 havora-chat (0.3.1) unstable; urgency=medium
 
   * Anzeigename und Mail aus dem AD: der Abgleich zieht Änderungen nach

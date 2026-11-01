@@ -31,6 +31,11 @@ Volume=%h/media:/media
 # Mails und Logo aus havora-branding, zusammengestellt von
 # bin/synapse-templates (ExecStartPre)
 Volume=%h/templates:/templates:ro
+# Zertifikate des Hosts: Synapse prüft beim Mailversand über Stalwart
+# (STARTTLS) dessen Zertifikat; mit eigener CA (proxy.acme.ca_root) hing der
+# Versand sonst still (Gesamt-E2E)
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 Environment=TZ={{ config.customer.timezone }}
 Environment=SYNAPSE_CONFIG_PATH=/config/homeserver.yaml
 # Signaturschlüssel des Servers einmal erzeugen (Föderationsidentität)
