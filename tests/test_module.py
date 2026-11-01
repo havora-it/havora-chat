@@ -310,9 +310,13 @@ def test_element_branding():
     light, dark = branded["setting_defaults"]["custom_themes"]
     assert (light["name"], light["is_dark"], dark["name"], dark["is_dark"]) == ("Havora hell", False, "Havora dunkel", True)
     assert light["colors"]["accent-color"] == "#1E3A5F" and dark["colors"]["accent-color"] == "#F6C177"
-    # Vorgabe bleibt die Systemeinstellung (hell/dunkel des Geräts)
+    # Vorgabe bleibt die Systemeinstellung; sie wählt die Havora-Themes
+    # (Patch im Image havora-chat/element-web)
     assert "default_theme" not in branded and "use_system_theme" not in branded["setting_defaults"]
+    assert branded["havora_system_themes"] == {"light": "custom-Havora hell", "dark": "custom-Havora dunkel"}
+    assert {"custom-" + t["name"] for t in (light, dark)} == set(branded["havora_system_themes"].values())
     branded.pop("branding")
+    branded.pop("havora_system_themes")
     branded["setting_defaults"].pop("custom_themes")
     assert branded == plain
     q = render("havora-chat-element-web.container", quadlet=True)

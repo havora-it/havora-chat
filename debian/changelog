@@ -1,9 +1,10 @@
 havora-chat (0.4.0) unstable; urgency=medium
 
   * Branding mit havora-branding: Element Web mit Logo, Hintergrund,
-    Hinweis „Basiert auf Element“ und zwei Themes Havora hell/dunkel zur
-    Auswahl (Vorgabe bleibt die Systemeinstellung); Auswahl der Fassung
-    beim Start (element-branding.json). Mails von Synapse mit Havora-Logo
+    Hinweis „Basiert auf Element“ und zwei Themes Havora hell/dunkel, die
+    der Systemeinstellung folgen (havora_system_themes, braucht das eigene
+    Image havora-chat/element-web); Auswahl der Fassung beim Start
+    (element-branding.json). Mails von Synapse mit Havora-Logo
     statt des Matrix-Logos von matrix.org. Bilder über havora-proxy
     (/_havora/branding/, ab 0.7.0).
   * Mails von Synapse auf Deutsch, wenn customer.locale deutsch ist

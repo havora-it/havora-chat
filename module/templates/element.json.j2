@@ -26,6 +26,7 @@
         die Software dahinter; „Betrieben mit Matrix“ ergänzt Element selbst #}
     "auth_footer_links": [{"text": "Basiert auf Element", "url": "https://github.com/element-hq/element-web"}]
   },
+  "havora_system_themes": {"light": "custom-Havora hell", "dark": "custom-Havora dunkel"},
 {%- endif %}
   "permalink_prefix": "https://{{ hostname('chat') }}",
   "default_country_code": "DE",
@@ -39,11 +40,12 @@
     "UIFeature.shareSocial": false,
     "UIFeature.locationSharing": false
 {%- if branded %},
-    {#- Zwei Themes „Havora hell“ und „Havora dunkel“ zur Auswahl in den
-        Einstellungen (Erscheinungsbild). Vorgabe bleibt die Systemeinstellung
-        des Geräts: Element ordnet ihr nur seine eingebauten Themes Hell und
-        Dunkel zu, eigene Themes nicht (ThemeWatcher). Farben aus
-        design/tokens.json (freehold-brand) #}
+    {#- Zwei Themes „Havora hell“ und „Havora dunkel“. Die Systemeinstellung
+        des Geräts (Vorgabe) wählt sie über havora_system_themes, das kann nur
+        das eigene Image havora-chat/element-web (freehold-images,
+        element-web/patches); das Upstream-Image nähme Hell/Dunkel von
+        Element. Wahl in den Einstellungen (Erscheinungsbild) bleibt. Farben
+        aus design/tokens.json (freehold-brand) #}
     "custom_themes": [
       {
         "name": "Havora hell",
