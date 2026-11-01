@@ -1,5 +1,10 @@
-{#- Element Web (havora-chat-element-web): /app/config.json -#}
+{#- Element Web (havora-chat-element-web): /app/config.json. Mit
+    havora_branding (element-branding.json.j2) zusätzlich Logo, Hintergrund
+    und Farben aus havora-branding über havora-proxy (/_havora/branding/);
+    welche Fassung gilt, entscheidet ExecStartPre der Quadlet-Unit -#}
 {%- set chat = config.chat -%}
+{%- set branded = havora_branding is defined -%}
+{%- set assets = "https://" ~ hostname('chat') ~ "/_havora/branding/" -%}
 {
   "default_server_config": {
     "m.homeserver": {
@@ -12,6 +17,17 @@
   "disable_guests": true,
   "disable_3pid_login": true,
   "brand": {{ chat.brand | tojson }},
+{%- if branded %}
+  "branding": {
+    "auth_header_logo_url": "{{ assets }}logo-hell.svg",
+    "welcome_background_url": "{{ assets }}hintergrund-nacht.jpg",
+    "logo_link_url": "https://{{ hostname('chat') }}",
+    {#- ohne die Links von Element (Blog, Mastodon, GitHub); „Betrieben mit
+        Matrix“ bleibt #}
+    "auth_footer_links": []
+  },
+  "default_theme": "custom-Havora",
+{%- endif %}
   "permalink_prefix": "https://{{ hostname('chat') }}",
   "default_country_code": "DE",
   "setting_defaults": {
@@ -23,6 +39,44 @@
     "UIFeature.feedback": false,
     "UIFeature.shareSocial": false,
     "UIFeature.locationSharing": false
+{%- if branded %},
+    {#- Farben aus design/tokens.json (freehold-brand): Nacht, Dämmerung,
+        Gischt, Nebel, Schiefer; Akzent Dämmerung (Kontrast zu Weiß 11:1) #}
+    "use_system_theme": false,
+    "custom_themes": [
+      {
+        "name": "Havora",
+        "is_dark": false,
+        "colors": {
+          "accent-color": "#1E3A5F",
+          "primary-color": "#1E3A5F",
+          "sidebar-color": "#0B1A2E",
+          "roomlist-background-color": "#EEF2F5",
+          "roomlist-text-color": "#0B1A2E",
+          "roomlist-text-secondary-color": "#4A5B70",
+          "roomlist-highlights-color": "#FFFFFF",
+          "roomlist-separator-color": "#B9C6D6",
+          "timeline-background-color": "#FFFFFF",
+          "timeline-text-color": "#0B1A2E",
+          "timeline-text-secondary-color": "#4A5B70",
+          "timeline-highlights-color": "#EEF2F5"
+        },
+        "compound": {
+          "--cpd-color-bg-action-primary-rest": "#1E3A5F",
+          "--cpd-color-bg-action-primary-hovered": "#0B1A2E",
+          "--cpd-color-bg-action-primary-pressed": "#0B1A2E",
+          "--cpd-color-bg-accent-rest": "#1E3A5F",
+          "--cpd-color-bg-accent-hovered": "#0B1A2E",
+          "--cpd-color-bg-accent-pressed": "#0B1A2E",
+          "--cpd-color-text-action-accent": "#1E3A5F",
+          "--cpd-color-icon-accent-primary": "#1E3A5F",
+          "--cpd-color-icon-accent-tertiary": "#1E3A5F",
+          "--cpd-color-border-interactive-hovered": "#1E3A5F",
+          "--cpd-color-border-focused": "#D98B2B"
+        }
+      }
+    ]
+{%- endif %}
   },
   "show_labs_settings": false,
   "features": {

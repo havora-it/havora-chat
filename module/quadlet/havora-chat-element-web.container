@@ -1,6 +1,7 @@
 # Element Web: Chat im Browser (nginx, unprivilegiert). Nur auf
 # 127.0.0.1:8088 für havora-proxy (chat.<domain>). Einstellungen
-# %h/element.json (ohne Secrets).
+# %h/element.json bzw. mit havora-branding %h/element-branding.json (ohne
+# Secrets).
 [Unit]
 Description=Havora: Chat im Browser (Element Web)
 After=network-online.target
@@ -10,7 +11,9 @@ Image=registry.havora-it.de/havora-chat/element-web:1.12
 ContainerName=havora-chat-element-web
 PublishPort=127.0.0.1:8088:8080/tcp
 Environment=ELEMENT_WEB_PORT=8080
-Volume=%h/element.json:/app/config.json:ro
+# element-aktiv.json: element-branding.json mit havora-branding, sonst
+# element.json (ExecStartPre)
+Volume=%h/element-aktiv.json:/app/config.json:ro
 # nginx schreibt seine Konfiguration beim Start und Cache-Dateien
 ReadOnly=true
 Tmpfs=/tmp:mode=1777
@@ -31,6 +34,7 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
+ExecStartPre=sh -c 'if [ -r /usr/share/havora/branding/web/logo-hell.svg ] && [ -s %h/element-branding.json ]; then cp %h/element-branding.json %h/element-aktiv.json; else cp %h/element.json %h/element-aktiv.json; fi'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300

@@ -11,6 +11,10 @@ signing_key_path: /data/signing.key
 media_store_path: /media
 log_config: /config/log.yaml
 report_stats: false
+# Eigene Vorlagen (Mails mit Havora-Logo): nur mit havora-branding gefüllt,
+# sonst leer; fehlende Dateien nimmt Synapse aus seinen eigenen
+templates:
+  custom_template_directory: /templates
 # Synapse auf 127.0.0.1:8008 des Hosts (PublishPort) hinter havora-proxy.
 # federation: Server-zu-Server-API (nur ohne chat.federation.mode off);
 # openid: /_matrix/federation/v1/openid/userinfo, mit dem lk-jwt-service

@@ -27,6 +27,9 @@ Volume=%h/synapse.yaml:/config/homeserver.yaml:ro
 Volume=%h/synapse-log.yaml:/config/log.yaml:ro
 Volume=%h/data:/data
 Volume=%h/media:/media
+# Eigene Mail-Vorlagen (templates.custom_template_directory): mit
+# havora-branding aus %h/branding/synapse, sonst leer (ExecStartPre)
+Volume=%h/templates:/templates:ro
 Environment=TZ={{ config.customer.timezone }}
 Environment=SYNAPSE_CONFIG_PATH=/config/homeserver.yaml
 # Signaturschlüssel des Servers einmal erzeugen (Föderationsidentität)
@@ -48,6 +51,7 @@ HealthOnFailure=kill
 AutoUpdate=registry
 
 [Service]
+ExecStartPre=sh -c 'rm -rf %h/templates && mkdir -p %h/templates && if [ -r /usr/share/havora/branding/web/logo-hell.png ] && [ -d %h/branding/synapse ]; then cp -r %h/branding/synapse/. %h/templates/; fi'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300

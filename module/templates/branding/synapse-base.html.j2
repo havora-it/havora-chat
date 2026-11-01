@@ -1,0 +1,26 @@
+{#- Synapse: Grundgerüst der HTML-Mails (ersetzt res/templates/_base.html
+    aus Synapse 1.164): Havora-Logo aus havora-branding über havora-proxy
+    statt des Matrix-Logos von matrix.org. Nur aktiv mit havora-branding
+    (ExecStartPre der Quadlet-Unit kopiert es nach templates/). -#}
+{% raw %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{% endblock %}</title>
+    <style type="text/css">
+      {%- include 'style.css' without context %}
+    </style>
+    {% block header %}{%  endblock %}
+</head>
+<body>
+<header class="mx_Header">
+    {% endraw %}<img src="https://{{ hostname('chat') }}/_havora/branding/logo-hell.png" width="180" height="59" alt="Havora Workspace"/>{% raw %}
+</header>
+
+{% block body %}{% endblock %}
+
+</body>
+</html>
+{% endraw %}

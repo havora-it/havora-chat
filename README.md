@@ -143,6 +143,15 @@ Das Modul liest das Token zur Laufzeit (Verzeichnis einbinden, nicht die Datei; 
 
 **Ablauf der Tokens:** Der Abgleich führt alle aktiven Tokens der Bots aus `chat.access.bot_groups` und das aktuelle Token jedes Modul-Bots mit Ablaufdatum in `/var/lib/havora-chat/sync.json`. Dienst „Chat-Bot-Tokens“ in `havora status`: WARN 30 Tage vor dem Ablauf eines Tokens (bei Modul-Bots heißt das: Erneuerung gescheitert) und bei Fehlern mit Bots der Module. Geprüft und verworfen: Kompatibilitäts-Token per `mas-cli manage issue-compatibility-token` (braucht `podman exec` in den Container, kein Ablauf, keine Bezeichnung) und Passwort-Anmeldung (Matrix ohne Passwörter).
 
+## Branding
+
+Mit `havora-branding` trägt der Chat das Havora-Aussehen (Übersicht und Rechtslage: `architektur/branding.md` in freehold-docs). Name in Element Web (`chat.brand`, Vorgabe „Chat“), Name in MAS (`branding.service_name` = `customer.name`) und `app_name` der Mails von Synapse gelten immer.
+
+- **Element Web:** Logo auf der Anmeldeseite, Hintergrund Nacht, Link des Logos auf `chat.<domain>` statt element.io, ohne die Links von Element unter der Anmeldung („Betrieben mit Matrix“ bleibt), Theme „Havora“ (hell; Seitenleiste Nacht, Akzent Dämmerung) als Vorgabe ohne Systemthema; Nutzer können zu Hell/Dunkel wechseln. `havora apply` rendert `element.json` und `element-branding.json`; die Quadlet-Unit nimmt beim Start die zweite, wenn `/usr/share/havora/branding/web/` vorhanden ist.
+- **Mails von Synapse:** `_base.html` und `notif_mail.html` (aus Synapse 1.164) mit Havora-Logo statt des Matrix-Logos, das sonst von matrix.org nachgeladen wird; über `templates.custom_template_directory`, nur mit havora-branding gefüllt. Nach einem Minor-Update von Synapse prüfen, ob sich die Originale geändert haben.
+- Bilder kommen über havora-proxy (`https://chat.<domain>/_havora/branding/`, ab havora-proxy 0.7.0). Ohne havora-branding bleibt alles wie bisher; wird es später installiert, wirkt es nach dem nächsten Neustart der Container.
+- Nicht geändert: Favicon und Seitentitel-Symbol von Element Web (nur über Dateien im Image), Anmeldeseiten von MAS (nur über eigene Templates), Element Call (übernimmt das Theme von Element Web nicht vollständig). „Element“ und „Matrix“ erscheinen nur beschreibend (Hilfe-Links, „Powered by Matrix“ bleiben).
+
 ## CrowdSec
 
 Für Synapse und MAS gibt es keine Collection im Hub (Stand 2026-10-31, gesucht nach synapse, matrix, element, livekit). Angemeldet wird nur bei Authelia (Erkennung in havora-identity), alle Zugriffe laufen über Caddy (`crowdsecurity/caddy` in havora-proxy). Deshalb keine eigene Erfassung des Journals.

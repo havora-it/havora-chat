@@ -1,3 +1,13 @@
+havora-chat (0.4.0) unstable; urgency=medium
+
+  * Branding mit havora-branding: Element Web mit Logo, Hintergrund und
+    Theme Havora (element-branding.json, Auswahl beim Start), Mails von
+    Synapse mit Havora-Logo statt des Matrix-Logos von matrix.org
+    (templates.custom_template_directory). Ohne havora-branding unverändert.
+    Bilder über havora-proxy (/_havora/branding/, ab 0.7.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 14:00:00 +0100
+
 havora-chat (0.3.1) unstable; urgency=medium
 
   * Anzeigename und Mail aus dem AD: der Abgleich zieht Änderungen nach

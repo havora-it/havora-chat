@@ -141,7 +141,9 @@ def test_module_contract():
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"chat": {}, "chat/data": {}, "chat/media": {"recordsize": "1M"}}
     assert META["healthchecks"] == CONTAINERS
-    assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
+    templates = MODULE / "templates"
+    assert {e["template"] for e in META["files"]} == {str(p.relative_to(templates))
+                                                      for p in templates.rglob("*") if p.is_file()}
     assert {q["file"] for q in META["quadlets"]} == {p.name for p in (MODULE / "quadlet").iterdir()}
     for entry in META["files"]:
         if "secret(" in (MODULE / "templates" / entry["template"]).read_text() or \
@@ -292,6 +294,49 @@ def test_element_config():
     # Keine Dienste Dritter: Integrationen, Fehlerberichte, Karten
     assert el["integrations_ui_url"] == "" and el["bug_report_endpoint_url"] == "" and el["map_style_url"] == ""
     assert el["setting_defaults"]["UIFeature.registration"] is False
+
+
+def test_element_branding():
+    """element-branding.json: dieselbe Konfiguration plus Logo, Hintergrund und Theme über havora-proxy."""
+    plain = json.loads(render("element.json.j2"))
+    branded = json.loads(render("element-branding.json.j2"))
+    assert "branding" not in plain and "default_theme" not in plain and "custom_themes" not in plain["setting_defaults"]
+    assets = "https://chat.muster.de/_havora/branding/"
+    assert branded["branding"] == {"auth_header_logo_url": assets + "logo-hell.svg",
+                                   "welcome_background_url": assets + "hintergrund-nacht.jpg",
+                                   "logo_link_url": "https://chat.muster.de", "auth_footer_links": []}
+    (theme,) = branded["setting_defaults"]["custom_themes"]
+    assert branded["default_theme"] == "custom-" + theme["name"] and theme["is_dark"] is False
+    assert theme["colors"]["accent-color"] == "#1E3A5F" and theme["colors"]["sidebar-color"] == "#0B1A2E"
+    assert branded["setting_defaults"]["use_system_theme"] is False
+    for key in ("branding", "default_theme"):
+        branded.pop(key)
+    for key in ("custom_themes", "use_system_theme"):
+        branded["setting_defaults"].pop(key)
+    assert branded == plain
+    q = render("havora-chat-element-web.container", quadlet=True)
+    assert "Volume=%h/element-aktiv.json:/app/config.json:ro" in q
+    assert "cp %h/element-branding.json %h/element-aktiv.json; else cp %h/element.json %h/element-aktiv.json" in q
+    assert "[ -r /usr/share/havora/branding/web/logo-hell.svg ]" in q
+
+
+def test_synapse_mail_branding():
+    """Synapse: eigene Vorlagen mit Havora-Logo statt Matrix-Logo von matrix.org, nur mit havora-branding."""
+    syn = yaml.safe_load(render("synapse.yaml.j2"))
+    assert syn["templates"] == {"custom_template_directory": "/templates"}
+    base = render("branding/synapse-base.html.j2")
+    notif = render("branding/synapse-notif_mail.html.j2")
+    for text in (base, notif):
+        assert "matrix.org/img" not in text and "app_name ==" not in text
+        assert "https://chat.muster.de/_havora/branding/" in text
+    # Jinja von Synapse bleibt roh erhalten
+    assert "{% block body %}{% endblock %}" in base and "{% extends \"_base.html\" %}" in notif
+    assert "{{ unsubscribe_link }}" in notif
+    files = {e["template"]: e for e in META["files"]}
+    assert files["branding/synapse-base.html.j2"]["dest"] == "{{ home }}/branding/synapse/_base.html"
+    assert files["branding/synapse-notif_mail.html.j2"]["dest"] == "{{ home }}/branding/synapse/notif_mail.html"
+    q = render("havora-chat-synapse.container", quadlet=True)
+    assert "Volume=%h/templates:/templates:ro" in q and "cp -r %h/branding/synapse/. %h/templates/" in q
 
 
 def test_livekit_and_jwt():

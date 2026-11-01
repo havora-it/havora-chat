@@ -29,7 +29,8 @@ DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-chat_*.deb >/dev
 for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.container quadlet/havora-chat-mas.container quadlet/havora-chat-element-web.container \
 	quadlet/havora-chat-livekit.container quadlet/havora-chat-lk-jwt.container templates/synapse.yaml.j2 \
 	templates/mas.yaml.j2 templates/element.json.j2 templates/livekit.yaml.j2 templates/lk-jwt.env.j2 \
-	templates/proxy.caddy.j2 templates/proxy-apex.caddy.j2 templates/chat.nft.j2; do
+	templates/proxy.caddy.j2 templates/proxy-apex.caddy.j2 templates/chat.nft.j2 \
+	templates/element-branding.json.j2 templates/branding/synapse-base.html.j2; do
 	test -f "/usr/share/havora/modules/chat/$f"
 done
 test -x /usr/share/havora/modules/chat/bin/status

@@ -109,6 +109,25 @@ files:
     owner: hv-chat
     reload: [havora-chat-element-web.service]
     restart: true
+  # Branding (havora-branding): Element Web mit Logo, Hintergrund und Theme
+  # und die Mails von Synapse mit Havora-Logo. Werden immer gerendert; die
+  # Quadlet-Units nehmen sie beim Start nur, wenn havora-branding
+  # installiert ist (ExecStartPre)
+  - template: element-branding.json.j2
+    dest: "{{ home }}/element-branding.json"
+    owner: hv-chat
+    reload: [havora-chat-element-web.service]
+    restart: true
+  - template: branding/synapse-base.html.j2
+    dest: "{{ home }}/branding/synapse/_base.html"
+    owner: hv-chat
+    reload: [havora-chat-synapse.service]
+    restart: true
+  - template: branding/synapse-notif_mail.html.j2
+    dest: "{{ home }}/branding/synapse/notif_mail.html"
+    owner: hv-chat
+    reload: [havora-chat-synapse.service]
+    restart: true
   - template: livekit.yaml.j2
     dest: "{{ home }}/livekit.yaml"
     mode: "0600"
