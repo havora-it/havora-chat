@@ -1,0 +1,28 @@
+<table class="room">
+    <tr class="room_header">
+        <td class="room_avatar">
+            {%- if room.avatar_url %}
+                <img alt="" src="{{ room.avatar_url|mxc_to_http(48,48) }}" />
+            {%- else %}
+                {#- Havora: Platzhalter ohne Bild von riot.im (Farben der Marke) #}
+                    <span style="display:inline-block;width:48px;height:48px;border-radius:24px;background-color:{{ ["#1E3A5F", "#8A4E3A", "#4A5B70"][room.hash % 3] }};"></span>
+            {%- endif %}
+        </td>
+        <td class="room_name" colspan="2">
+            {{ room.title }}
+        </td>
+    </tr>
+    {%- if room.invite %}
+        <tr>
+            <td></td>
+            <td>
+                <a href="{{ room.link }}">Dem Gespräch beitreten.</a>
+            </td>
+            <td></td>
+        </tr>
+    {%- else %}
+        {%- for notif in room.notifs %}
+            {%- include 'notif.html' with context %}
+        {%- endfor %}
+    {%- endif %}
+</table>

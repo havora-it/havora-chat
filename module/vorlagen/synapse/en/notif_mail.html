@@ -1,7 +1,6 @@
-{#- Synapse: Mail über ungelesene Nachrichten (ersetzt
-    res/templates/notif_mail.html aus Synapse 1.164): Zeichen von Havora
-    statt des Matrix-Logos. Nur aktiv mit havora-branding. -#}
-{% raw %}{% extends "_base.html" %}
+{#- Havora (havora-chat): notif_mail.html aus Synapse 1.164 mit Logo aus
+    havora-logo.html (havora-branding) und Hinweis auf Matrix #}
+{% extends "_base.html" %}
 
 {% block title %}New activity in room{% endblock %}
 
@@ -24,7 +23,7 @@
                         <div class="summarytext">{{ summary_text }}</div>
                     </td>
                     <td class="logo">
-                        {% endraw %}<img src="https://{{ hostname('chat') }}/_havora/branding/zeichen-hell.png" width="60" height="56" alt="Havora Workspace"/>{% raw %}
+                        {%- include "havora-logo.html" ignore missing %}
                     </td>
                 </tr>
             </table>
@@ -33,6 +32,8 @@
             {%- endfor %}
             <div class="footer">
                 <a href="{{ unsubscribe_link }}">Unsubscribe</a>
+                <br/>
+                {{ app_name }} – powered by Matrix
                 <br/>
                 <br/>
                 <div class="debug">
@@ -52,4 +53,3 @@
     </tr>
 </table>
 {% endblock %}
-{% endraw %}

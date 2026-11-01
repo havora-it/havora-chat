@@ -30,11 +30,13 @@ for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.containe
 	quadlet/havora-chat-livekit.container quadlet/havora-chat-lk-jwt.container templates/synapse.yaml.j2 \
 	templates/mas.yaml.j2 templates/element.json.j2 templates/livekit.yaml.j2 templates/lk-jwt.env.j2 \
 	templates/proxy.caddy.j2 templates/proxy-apex.caddy.j2 templates/chat.nft.j2 \
-	templates/element-branding.json.j2 templates/branding/synapse-base.html.j2; do
+	templates/element-branding.json.j2 templates/branding/synapse-logo.html.j2 \
+	bin/synapse-templates vorlagen/synapse/_base.html vorlagen/synapse/de/notif_mail.html; do
 	test -f "/usr/share/havora/modules/chat/$f"
 done
 test -x /usr/share/havora/modules/chat/bin/status
 test -x /usr/share/havora/modules/chat/bin/ad-sync
+test -x /usr/share/havora/modules/chat/bin/synapse-templates
 test -f /usr/share/havora/modules/chat/templates/ad-sync.json.j2
 test -f /usr/lib/systemd/system/havora-chat-sync.timer && test -f /usr/lib/systemd/system/havora-chat-sync.service
 # Units aktiviert havora apply, nicht das Paket

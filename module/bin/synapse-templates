@@ -1,0 +1,31 @@
+#!/bin/sh
+# Eigene Vorlagen von Synapse (templates.custom_template_directory) beim
+# Start zusammenstellen, aufgerufen von ExecStartPre der Quadlet-Unit:
+#   synapse-templates <home> <sprache>
+# <sprache> aus customer.locale (de, sonst en). Ergebnis in <home>/templates:
+#   - de: deutsche Mails (vorlagen/synapse/de) und _base.html ohne Matrix-Logo
+#   - mit havora-branding zusätzlich das Logo (havora-logo*.html aus
+#     <home>/branding/synapse, von havora apply gerendert) und, bei en, die
+#     englische notif_mail.html mit Platz für das Logo
+#   - en ohne havora-branding: leer, Synapse nimmt seine eigenen Vorlagen
+# Fehlende Dateien nimmt Synapse aus seinen eigenen Vorlagen.
+set -eu
+home=$1
+lang=$2
+share=${HAVORA_CHAT_SHARE:-/usr/share/havora/modules/chat}/vorlagen/synapse
+web=${HAVORA_BRANDING_WEB:-/usr/share/havora/branding/web}
+out=$home/templates
+rm -rf "${out:?}"
+mkdir -p "$out"
+branding=0
+if [ -r "$web/logo-hell.png" ] && [ -d "$home/branding/synapse" ]; then
+	branding=1
+fi
+if [ "$lang" = de ]; then
+	cp "$share/_base.html" "$share"/de/* "$out/"
+elif [ "$branding" = 1 ]; then
+	cp "$share/_base.html" "$share"/en/* "$out/"
+fi
+if [ "$branding" = 1 ]; then
+	cp "$home"/branding/synapse/* "$out/"
+fi

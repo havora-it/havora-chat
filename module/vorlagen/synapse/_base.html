@@ -1,0 +1,24 @@
+{#- Havora (havora-chat): Grundgerüst der HTML-Mails aus Synapse 1.164,
+    Logo als eingebundene Datei havora-logo-kopf.html (nur mit
+    havora-branding vorhanden) statt des Matrix-Logos von matrix.org #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{% endblock %}</title>
+    <style type="text/css">
+      {%- include 'style.css' without context %}
+    </style>
+    {% block header %}{%  endblock %}
+</head>
+<body>
+<header class="mx_Header">
+    {%- include "havora-logo-kopf.html" ignore missing %}
+</header>
+
+{% block body %}{% endblock %}
+
+</body>
+</html>

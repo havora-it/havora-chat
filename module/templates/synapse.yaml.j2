@@ -148,4 +148,21 @@ email:
   enable_notifs: true
   notif_for_new_users: true
   client_base_url: "https://{{ hostname('chat') }}"
+{%- if (config.customer.locale | default('de_DE'))[:2] == 'de' %}
+  # Betreff (und Zusammenfassung in der Mail) auf Deutsch, Sprache aus
+  # customer.locale; die Mails selbst: bin/synapse-templates
+  subjects:
+    message_from_person_in_room: "[%(app)s] Neue Nachricht von %(person)s im Raum %(room)s"
+    message_from_person: "[%(app)s] Neue Nachricht von %(person)s"
+    messages_from_person: "[%(app)s] Neue Nachrichten von %(person)s"
+    messages_in_room: "[%(app)s] Neue Nachrichten im Raum %(room)s"
+    messages_in_room_and_others: "[%(app)s] Neue Nachrichten im Raum %(room)s und weiteren"
+    messages_from_person_and_others: "[%(app)s] Neue Nachrichten von %(person)s und weiteren"
+    invite_from_person: "[%(app)s] %(person)s lädt Sie zum Chat ein"
+    invite_from_person_to_room: "[%(app)s] %(person)s lädt Sie in den Raum %(room)s ein"
+    invite_from_person_to_space: "[%(app)s] %(person)s lädt Sie in den Bereich %(space)s ein"
+    password_reset: "[%(server_name)s] Passwort zurücksetzen"
+    email_validation: "[%(server_name)s] E-Mail-Adresse bestätigen"
+    email_already_in_use: "[%(server_name)s] E-Mail-Adresse wird bereits verwendet"
+{%- endif %}
 {%- endif %}

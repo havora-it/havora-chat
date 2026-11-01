@@ -22,11 +22,10 @@
     "auth_header_logo_url": "{{ assets }}logo-hell.svg",
     "welcome_background_url": "{{ assets }}hintergrund-nacht.jpg",
     "logo_link_url": "https://{{ hostname('chat') }}",
-    {#- ohne die Links von Element (Blog, Mastodon, GitHub); „Betrieben mit
-        Matrix“ bleibt #}
-    "auth_footer_links": []
+    {#- statt der Links von Element (Blog, Mastodon, GitHub) ein Hinweis auf
+        die Software dahinter; „Betrieben mit Matrix“ ergänzt Element selbst #}
+    "auth_footer_links": [{"text": "Basiert auf Element", "url": "https://github.com/element-hq/element-web"}]
   },
-  "default_theme": "custom-Havora",
 {%- endif %}
   "permalink_prefix": "https://{{ hostname('chat') }}",
   "default_country_code": "DE",
@@ -40,12 +39,14 @@
     "UIFeature.shareSocial": false,
     "UIFeature.locationSharing": false
 {%- if branded %},
-    {#- Farben aus design/tokens.json (freehold-brand): Nacht, Dämmerung,
-        Gischt, Nebel, Schiefer; Akzent Dämmerung (Kontrast zu Weiß 11:1) #}
-    "use_system_theme": false,
+    {#- Zwei Themes „Havora hell“ und „Havora dunkel“ zur Auswahl in den
+        Einstellungen (Erscheinungsbild). Vorgabe bleibt die Systemeinstellung
+        des Geräts: Element ordnet ihr nur seine eingebauten Themes Hell und
+        Dunkel zu, eigene Themes nicht (ThemeWatcher). Farben aus
+        design/tokens.json (freehold-brand) #}
     "custom_themes": [
       {
-        "name": "Havora",
+        "name": "Havora hell",
         "is_dark": false,
         "colors": {
           "accent-color": "#1E3A5F",
@@ -73,6 +74,38 @@
           "--cpd-color-icon-accent-tertiary": "#1E3A5F",
           "--cpd-color-border-interactive-hovered": "#1E3A5F",
           "--cpd-color-border-focused": "#D98B2B"
+        }
+      },
+      {
+        "name": "Havora dunkel",
+        "is_dark": true,
+        "colors": {
+          "accent-color": "#F6C177",
+          "primary-color": "#F6C177",
+          "sidebar-color": "#07111F",
+          "roomlist-background-color": "#0B1A2E",
+          "roomlist-text-color": "#EEF2F5",
+          "roomlist-text-secondary-color": "#B9C6D6",
+          "roomlist-highlights-color": "#1E3A5F",
+          "roomlist-separator-color": "#4A5B70",
+          "timeline-background-color": "#0F2238",
+          "timeline-text-color": "#EEF2F5",
+          "timeline-text-secondary-color": "#B9C6D6",
+          "timeline-highlights-color": "#1E3A5F"
+        },
+        "compound": {
+          "--cpd-color-bg-action-primary-rest": "#F6C177",
+          "--cpd-color-bg-action-primary-hovered": "#D98B2B",
+          "--cpd-color-bg-action-primary-pressed": "#D98B2B",
+          "--cpd-color-text-on-solid-primary": "#0B1A2E",
+          "--cpd-color-bg-accent-rest": "#F6C177",
+          "--cpd-color-bg-accent-hovered": "#D98B2B",
+          "--cpd-color-bg-accent-pressed": "#D98B2B",
+          "--cpd-color-text-action-accent": "#F6C177",
+          "--cpd-color-icon-accent-primary": "#F6C177",
+          "--cpd-color-icon-accent-tertiary": "#F6C177",
+          "--cpd-color-border-interactive-hovered": "#F6C177",
+          "--cpd-color-border-focused": "#F6C177"
         }
       }
     ]
