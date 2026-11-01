@@ -1,3 +1,18 @@
+havora-chat (0.4.0) unstable; urgency=medium
+
+  * Branding mit havora-branding: Element Web mit Logo, Hintergrund,
+    Hinweis „Basiert auf Element“ und zwei Themes Havora hell/dunkel, die
+    der Systemeinstellung folgen (havora_system_themes, braucht das eigene
+    Image havora-chat/element-web); Auswahl der Fassung beim Start
+    (element-branding.json). Mails von Synapse mit Havora-Logo
+    statt des Matrix-Logos von matrix.org. Bilder über havora-proxy
+    (/_havora/branding/, ab 0.7.0).
+  * Mails von Synapse auf Deutsch, wenn customer.locale deutsch ist
+    (vorlagen/synapse/de, email.subjects); bin/synapse-templates stellt die
+    Vorlagen beim Start zusammen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sun, 01 Nov 2026 18:00:00 +0100
+
 havora-chat (0.3.2) unstable; urgency=medium
 
   * Synapse bindet die Zertifikate des Hosts ein (wie MAS und lk-jwt):

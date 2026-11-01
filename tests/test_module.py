@@ -141,7 +141,9 @@ def test_module_contract():
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"chat": {}, "chat/data": {}, "chat/media": {"recordsize": "1M"}}
     assert META["healthchecks"] == CONTAINERS
-    assert {e["template"] for e in META["files"]} == {p.name for p in (MODULE / "templates").iterdir()}
+    templates = MODULE / "templates"
+    assert {e["template"] for e in META["files"]} == {str(p.relative_to(templates))
+                                                      for p in templates.rglob("*") if p.is_file()}
     assert {q["file"] for q in META["quadlets"]} == {p.name for p in (MODULE / "quadlet").iterdir()}
     for entry in META["files"]:
         if "secret(" in (MODULE / "templates" / entry["template"]).read_text() or \
@@ -292,6 +294,102 @@ def test_element_config():
     # Keine Dienste Dritter: Integrationen, Fehlerberichte, Karten
     assert el["integrations_ui_url"] == "" and el["bug_report_endpoint_url"] == "" and el["map_style_url"] == ""
     assert el["setting_defaults"]["UIFeature.registration"] is False
+
+
+def test_element_branding():
+    """element-branding.json: dieselbe Konfiguration plus Logo, Hintergrund und zwei Themes über havora-proxy."""
+    plain = json.loads(render("element.json.j2"))
+    branded = json.loads(render("element-branding.json.j2"))
+    assert "branding" not in plain and "custom_themes" not in plain["setting_defaults"]
+    assets = "https://chat.muster.de/_havora/branding/"
+    assert branded["branding"] == {
+        "auth_header_logo_url": assets + "logo-hell.svg",
+        "welcome_background_url": assets + "hintergrund-nacht.jpg",
+        "logo_link_url": "https://chat.muster.de",
+        "auth_footer_links": [{"text": "Basiert auf Element", "url": "https://github.com/element-hq/element-web"}]}
+    light, dark = branded["setting_defaults"]["custom_themes"]
+    assert (light["name"], light["is_dark"], dark["name"], dark["is_dark"]) == ("Havora hell", False, "Havora dunkel", True)
+    assert light["colors"]["accent-color"] == "#1E3A5F" and dark["colors"]["accent-color"] == "#F6C177"
+    # Vorgabe bleibt die Systemeinstellung; sie wählt die Havora-Themes
+    # (Patch im Image havora-chat/element-web)
+    assert "default_theme" not in branded and "use_system_theme" not in branded["setting_defaults"]
+    assert branded["havora_system_themes"] == {"light": "custom-Havora hell", "dark": "custom-Havora dunkel"}
+    assert {"custom-" + t["name"] for t in (light, dark)} == set(branded["havora_system_themes"].values())
+    branded.pop("branding")
+    branded.pop("havora_system_themes")
+    branded["setting_defaults"].pop("custom_themes")
+    assert branded == plain
+    q = render("havora-chat-element-web.container", quadlet=True)
+    assert "Volume=%h/element-aktiv.json:/app/config.json:ro" in q
+    assert "cp %h/element-branding.json %h/element-aktiv.json; else cp %h/element.json %h/element-aktiv.json" in q
+    assert "[ -r /usr/share/havora/branding/web/logo-hell.svg ]" in q
+
+
+VORLAGEN = MODULE / "vorlagen" / "synapse"
+
+
+def test_synapse_mails_language_and_logo():
+    """Synapse: deutsche Mails und Logo-Platz; Matrix-Logo von matrix.org nur noch in den Vorgaben von Synapse."""
+    syn = yaml.safe_load(render("synapse.yaml.j2"))
+    assert syn["templates"] == {"custom_template_directory": "/templates"}
+    subjects = syn["email"]["subjects"]
+    assert subjects["message_from_person_in_room"] == "[%(app)s] Neue Nachricht von %(person)s im Raum %(room)s"
+    assert all("%(app)s" in v or "%(server_name)s" in v for v in subjects.values()) and len(subjects) == 12
+    english = configured()
+    english["customer"] = {**english["customer"], "locale": "en_US"}
+    assert "subjects" not in yaml.safe_load(render("synapse.yaml.j2", english))["email"]
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader([str(VORLAGEN / "de"), str(VORLAGEN)]))
+    for path in sorted(VORLAGEN.rglob("*")):
+        if path.is_file():
+            env.parse(path.read_text())  # Jinja von Synapse gültig
+            text = path.read_text()
+            assert "matrix.org/img" not in text and 'app_name == "Riot"' not in text, path
+            assert not re.search(r'src="https?://', text), path  # keine Bilder von Dritten (lintian privacy-breach)
+    assert '{%- include "havora-logo-kopf.html" ignore missing %}' in (VORLAGEN / "_base.html").read_text()
+    for lang in ("de", "en"):
+        assert '{%- include "havora-logo.html" ignore missing %}' in (VORLAGEN / lang / "notif_mail.html").read_text()
+    de = (VORLAGEN / "de" / "notif_mail.html").read_text()
+    assert "Hallo {{ user_display_name }}" in de and "betrieben mit Matrix" in de and "Unsubscribe" not in de
+    assert "powered by Matrix" in (VORLAGEN / "en" / "notif_mail.html").read_text()
+    for name in ("notif.html", "room.html", "notif.txt", "room.txt", "notif_mail.txt"):
+        text = (VORLAGEN / "de" / name).read_text()
+        for word in ("View ", "Hi ", "encrypted message", "Join the", "invited", "disable these"):
+            assert word not in text, (name, word)
+    logos = {e["template"]: e["dest"] for e in META["files"] if "synapse-logo" in e["template"]}
+    assert logos == {"branding/synapse-logo-kopf.html.j2": "{{ home }}/branding/synapse/havora-logo-kopf.html",
+                     "branding/synapse-logo.html.j2": "{{ home }}/branding/synapse/havora-logo.html"}
+    assert 'src="https://chat.muster.de/_havora/branding/logo-hell.png"' in render("branding/synapse-logo-kopf.html.j2")
+    q = render("havora-chat-synapse.container", quadlet=True)
+    assert "Volume=%h/templates:/templates:ro" in q
+    assert "ExecStartPre=/usr/share/havora/modules/chat/bin/synapse-templates %h de" in q
+    assert "synapse-templates %h en" in render("havora-chat-synapse.container", english, quadlet=True)
+
+
+@pytest.mark.parametrize("lang,branding,expected", [
+    ("de", True, {"_base.html", "notif_mail.html", "notif.html", "room.html", "notif_mail.txt", "notif.txt",
+                  "room.txt", "havora-logo.html", "havora-logo-kopf.html"}),
+    ("de", False, {"_base.html", "notif_mail.html", "notif.html", "room.html", "notif_mail.txt", "notif.txt",
+                   "room.txt"}),
+    ("en", True, {"_base.html", "notif_mail.html", "havora-logo.html", "havora-logo-kopf.html"}),
+    ("en", False, set()),
+])
+def test_synapse_templates_script(tmp_path, lang, branding, expected):
+    import subprocess
+    home = tmp_path / "home"
+    (home / "branding" / "synapse").mkdir(parents=True)
+    (home / "branding" / "synapse" / "havora-logo.html").write_text("<img>")
+    (home / "branding" / "synapse" / "havora-logo-kopf.html").write_text("<img>")
+    (home / "templates").mkdir()
+    (home / "templates" / "alt.html").write_text("weg")
+    web = tmp_path / "web"
+    web.mkdir()
+    if branding:
+        (web / "logo-hell.png").write_bytes(b"png")
+    env = {"HAVORA_CHAT_SHARE": str(MODULE), "HAVORA_BRANDING_WEB": str(web), "PATH": "/usr/bin:/bin"}
+    subprocess.run([str(MODULE / "bin" / "synapse-templates"), str(home), lang], check=True, env=env)
+    assert {p.name for p in (home / "templates").iterdir()} == expected
+    if lang == "de":
+        assert "Hallo" in (home / "templates" / "notif_mail.html").read_text()
 
 
 def test_livekit_and_jwt():

@@ -1,0 +1,54 @@
+{#- Havora (havora-chat): notif_mail.html aus Synapse 1.164 auf Deutsch,
+    Logo aus havora-logo.html (havora-branding) #}
+{% extends "_base.html" %}
+
+{% block title %}Neue Nachrichten{% endblock %}
+
+{% block header %}
+<style type="text/css">
+    {%- include 'mail.css' without context %}
+    {%- include "mail-%s.css" % app_name ignore missing without context %}
+</style>
+{% endblock %}
+
+{% block body %}
+<table id="page">
+    <tr>
+        <td> </td>
+        <td id="inner">
+            <table class="header">
+                <tr>
+                    <td>
+                        <div class="salutation">Hallo {{ user_display_name }},</div>
+                        <div class="summarytext">{{ summary_text }}</div>
+                    </td>
+                    <td class="logo">
+                        {%- include "havora-logo.html" ignore missing %}
+                    </td>
+                </tr>
+            </table>
+            {%- for room in rooms %}
+                {%- include 'room.html' with context %}
+            {%- endfor %}
+            <div class="footer">
+                <a href="{{ unsubscribe_link }}">Diese Benachrichtigungen abbestellen</a>
+                <br/>
+                {{ app_name }} – betrieben mit Matrix
+                <br/>
+                <br/>
+                <div class="debug">
+                    Mail vom {{ reason.now|format_ts("%c") }} wegen Aktivität im Raum {{ reason.room_name }}: Ein Ereignis kam am
+                    {{ reason.received_at|format_ts("%c") }} an, vor mehr als {{ "%.1f"|format(reason.delay_before_mail_ms / (60*1000)) }} ({{ reason.delay_before_mail_ms }}) Minuten,
+                    {%- if reason.last_sent_ts %}
+                        die letzte Mail zu diesem Raum ging am {{ reason.last_sent_ts|format_ts("%c") }} raus,
+                        vor mehr als {{ "%.1f"|format(reason.throttle_ms / (60*1000)) }} (throttle_ms) Minuten.
+                    {%- else %}
+                        zu diesem Raum ging noch keine Mail raus.
+                    {%- endif %}
+                </div>
+            </div>
+        </td>
+        <td> </td>
+    </tr>
+</table>
+{% endblock %}

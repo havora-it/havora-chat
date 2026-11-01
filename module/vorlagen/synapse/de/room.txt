@@ -1,0 +1,9 @@
+{{ room.title }}
+
+{%- if room.invite %}
+    Sie wurden eingeladen, beitreten: {{ room.link }}
+{%- else %}
+    {%- for notif in room.notifs %}
+        {%- include 'notif.txt' with context %}
+    {%- endfor %}
+{%- endif %}

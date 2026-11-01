@@ -1,5 +1,10 @@
-{#- Element Web (havora-chat-element-web): /app/config.json -#}
+{#- Element Web (havora-chat-element-web): /app/config.json. Mit
+    havora_branding (element-branding.json.j2) zusätzlich Logo, Hintergrund
+    und Farben aus havora-branding über havora-proxy (/_havora/branding/);
+    welche Fassung gilt, entscheidet ExecStartPre der Quadlet-Unit -#}
 {%- set chat = config.chat -%}
+{%- set branded = havora_branding is defined -%}
+{%- set assets = "https://" ~ hostname('chat') ~ "/_havora/branding/" -%}
 {
   "default_server_config": {
     "m.homeserver": {
@@ -12,6 +17,17 @@
   "disable_guests": true,
   "disable_3pid_login": true,
   "brand": {{ chat.brand | tojson }},
+{%- if branded %}
+  "branding": {
+    "auth_header_logo_url": "{{ assets }}logo-hell.svg",
+    "welcome_background_url": "{{ assets }}hintergrund-nacht.jpg",
+    "logo_link_url": "https://{{ hostname('chat') }}",
+    {#- statt der Links von Element (Blog, Mastodon, GitHub) ein Hinweis auf
+        die Software dahinter; „Betrieben mit Matrix“ ergänzt Element selbst #}
+    "auth_footer_links": [{"text": "Basiert auf Element", "url": "https://github.com/element-hq/element-web"}]
+  },
+  "havora_system_themes": {"light": "custom-Havora hell", "dark": "custom-Havora dunkel"},
+{%- endif %}
   "permalink_prefix": "https://{{ hostname('chat') }}",
   "default_country_code": "DE",
   "setting_defaults": {
@@ -23,6 +39,79 @@
     "UIFeature.feedback": false,
     "UIFeature.shareSocial": false,
     "UIFeature.locationSharing": false
+{%- if branded %},
+    {#- Zwei Themes „Havora hell“ und „Havora dunkel“. Die Systemeinstellung
+        des Geräts (Vorgabe) wählt sie über havora_system_themes, das kann nur
+        das eigene Image havora-chat/element-web (freehold-images,
+        element-web/patches); das Upstream-Image nähme Hell/Dunkel von
+        Element. Wahl in den Einstellungen (Erscheinungsbild) bleibt. Farben
+        aus design/tokens.json (freehold-brand) #}
+    "custom_themes": [
+      {
+        "name": "Havora hell",
+        "is_dark": false,
+        "colors": {
+          "accent-color": "#1E3A5F",
+          "primary-color": "#1E3A5F",
+          "sidebar-color": "#0B1A2E",
+          "roomlist-background-color": "#EEF2F5",
+          "roomlist-text-color": "#0B1A2E",
+          "roomlist-text-secondary-color": "#4A5B70",
+          "roomlist-highlights-color": "#FFFFFF",
+          "roomlist-separator-color": "#B9C6D6",
+          "timeline-background-color": "#FFFFFF",
+          "timeline-text-color": "#0B1A2E",
+          "timeline-text-secondary-color": "#4A5B70",
+          "timeline-highlights-color": "#EEF2F5"
+        },
+        "compound": {
+          "--cpd-color-bg-action-primary-rest": "#1E3A5F",
+          "--cpd-color-bg-action-primary-hovered": "#0B1A2E",
+          "--cpd-color-bg-action-primary-pressed": "#0B1A2E",
+          "--cpd-color-bg-accent-rest": "#1E3A5F",
+          "--cpd-color-bg-accent-hovered": "#0B1A2E",
+          "--cpd-color-bg-accent-pressed": "#0B1A2E",
+          "--cpd-color-text-action-accent": "#1E3A5F",
+          "--cpd-color-icon-accent-primary": "#1E3A5F",
+          "--cpd-color-icon-accent-tertiary": "#1E3A5F",
+          "--cpd-color-border-interactive-hovered": "#1E3A5F",
+          "--cpd-color-border-focused": "#D98B2B"
+        }
+      },
+      {
+        "name": "Havora dunkel",
+        "is_dark": true,
+        "colors": {
+          "accent-color": "#F6C177",
+          "primary-color": "#F6C177",
+          "sidebar-color": "#07111F",
+          "roomlist-background-color": "#0B1A2E",
+          "roomlist-text-color": "#EEF2F5",
+          "roomlist-text-secondary-color": "#B9C6D6",
+          "roomlist-highlights-color": "#1E3A5F",
+          "roomlist-separator-color": "#4A5B70",
+          "timeline-background-color": "#0F2238",
+          "timeline-text-color": "#EEF2F5",
+          "timeline-text-secondary-color": "#B9C6D6",
+          "timeline-highlights-color": "#1E3A5F"
+        },
+        "compound": {
+          "--cpd-color-bg-action-primary-rest": "#F6C177",
+          "--cpd-color-bg-action-primary-hovered": "#D98B2B",
+          "--cpd-color-bg-action-primary-pressed": "#D98B2B",
+          "--cpd-color-text-on-solid-primary": "#0B1A2E",
+          "--cpd-color-bg-accent-rest": "#F6C177",
+          "--cpd-color-bg-accent-hovered": "#D98B2B",
+          "--cpd-color-bg-accent-pressed": "#D98B2B",
+          "--cpd-color-text-action-accent": "#F6C177",
+          "--cpd-color-icon-accent-primary": "#F6C177",
+          "--cpd-color-icon-accent-tertiary": "#F6C177",
+          "--cpd-color-border-interactive-hovered": "#F6C177",
+          "--cpd-color-border-focused": "#F6C177"
+        }
+      }
+    ]
+{%- endif %}
   },
   "show_labs_settings": false,
   "features": {
