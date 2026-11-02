@@ -193,13 +193,19 @@ check "e2e-carl in havora-chat-users, noch nie angemeldet" loc aduser e2e-carl h
 check "Abgleich legt @e2e-carl vorab an" cc sync "'Konto @e2e-carl für AD-Konto e2e-carl vorab angelegt'"
 check "e2e-carl: SSO landet im vorab angelegten Konto" ext login e2e-carl
 check "Kein zweites Konto für e2e-carl (3 Nutzer: anna, bert, carl)" cc mas-users 3
-check "Raum-Gruppe havora-room-projekt (Projekt Alpha) mit e2e-anna und e2e-carl" sut "samba-tool group add havora-room-projekt --description='Projekt Alpha' >/dev/null && samba-tool group addmembers havora-room-projekt e2e-anna,e2e-carl"
-check "Abgleich legt den Raum an und fügt hinzu" cc sync "'Raum „Projekt Alpha“ für die AD-Gruppe havora-room-projekt angelegt'"
+check "Raum-Gruppe room-projekt (Projekt Alpha) mit e2e-anna und e2e-carl" sut "samba-tool group add room-projekt --description='Projekt Alpha' >/dev/null && samba-tool group addmembers room-projekt e2e-anna,e2e-carl"
+check "Abgleich legt den Raum an und fügt hinzu" cc sync "'Raum „Projekt Alpha“ für die AD-Gruppe room-projekt angelegt'"
 check "e2e-anna im Raum Projekt Alpha (verschlüsselt, nur das Systemkonto lädt ein)" ext rooms e2e-anna "'Projekt Alpha'" yes
 check "e2e-carl Mitglied in Synapse" cc member e2e-carl join
-check "e2e-anna aus der Gruppe: Abgleich entfernt sie" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-room-projekt e2e-anna' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync '@e2e-anna:$domain entfernt'\""
+check "e2e-anna aus der Gruppe: Abgleich entfernt sie" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers room-projekt e2e-anna' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync '@e2e-anna:$domain entfernt'\""
 check "e2e-anna nicht mehr im Raum Projekt Alpha" ext rooms e2e-anna "'Projekt Alpha'" no
-check "e2e-anna wieder in der Gruppe: wieder im Raum" sh -c "ssh $ssh_opts root@$ip 'samba-tool group addmembers havora-room-projekt e2e-anna && havora-chat sync >/dev/null' && ssh $ssh_opts root@$ip \"cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
+check "e2e-anna wieder in der Gruppe: wieder im Raum" sh -c "ssh $ssh_opts root@$ip 'samba-tool group addmembers room-projekt e2e-anna && havora-chat sync >/dev/null' && ssh $ssh_opts root@$ip \"cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
+# Bestand bis havora-chat 0.4.0: Gruppe mit altem Präfix havora-room- bleibt ein Raum (mit Warnung)
+check "Alte Raum-Gruppe havora-room-alt (Altbestand) mit e2e-carl" sut "samba-tool group add havora-room-alt --description='Altbestand' >/dev/null && samba-tool group addmembers havora-room-alt e2e-carl"
+check "Abgleich gleicht havora-room-alt ab und warnt (umbenennen)" cc sync "'AD-Gruppe havora-room-alt: altes Präfix havora-room-'"
+check "e2e-carl im Raum Altbestand" ext rooms e2e-carl "'Altbestand'" yes
+check "Umbenannt in room-alt: Abgleich ohne Warnung" sh -c "ssh $ssh_opts root@$ip 'samba-tool group rename havora-room-alt --samaccountname=room-alt --force-new-cn=room-alt >/dev/null && havora-chat sync 2>&1' | grep -c 'altes Präfix' | grep -qx 0"
+check "e2e-carl weiter im selben Raum Altbestand (objectGUID)" ext rooms e2e-carl "'Altbestand'" yes
 
 echo "== Bots"
 check "Bot-Konto e2e-bot in havora-chat-bots (ohne TOTP)" sut "samba-tool user add e2e-bot --random-password >/dev/null && samba-tool group addmembers havora-chat-bots e2e-bot"
