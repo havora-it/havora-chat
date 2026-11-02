@@ -65,6 +65,14 @@ SAM = "/var/lib/samba/private/sam.ldb"
 IN_CHAIN = "1.2.840.113556.1.4.1941"
 NORMAL_ACCOUNT = "(sAMAccountType=805306368)"
 GROUP = "(objectClass=group)"
+# Raumgruppen: Vorgabe room- (ab 0.5.0, Entscheidung Thorsten 2026-11-02;
+# technische Namen Englisch). Bis 0.4.0 war es havora-room-; das Präfix
+# havora- ist inzwischen reserviert (SAMADCON legt solche Gruppen nicht mehr
+# an). Bestehende Gruppen havora-room-* bleiben Räume (gelesen zusätzlich zum
+# eingestellten Präfix, mit Warnung); umbenennen behält den Raum, denn er
+# hängt an der objectGUID der Gruppe, nicht am Namen.
+ROOM_PREFIX = "room-"
+LEGACY_ROOM_PREFIX = "havora-room-"
 ACCOUNT_ATTRS = ["sAMAccountName", "whenCreated", "objectGUID", "userAccountControl", "accountExpires",
                  "displayName", "mail"]
 # Localpart wie die Policy von MAS (register.rego) es erlaubt
@@ -609,8 +617,17 @@ class Sync:
         return session["data"]["attributes"]["access_token"], session["data"]["id"], uid
 
     def rooms(self, users, linked, wanted, accounts):
-        prefix = self.conf["rooms"].get("group_prefix", "havora-room-")
-        groups = self.ad.room_groups(prefix)
+        prefix = self.conf["rooms"].get("group_prefix", ROOM_PREFIX)
+        groups = [dict(g, prefix=prefix) for g in self.ad.room_groups(prefix)]
+        if not LEGACY_ROOM_PREFIX.lower().startswith(prefix.lower()):
+            seen = {g["guid"] for g in groups}
+            for group in self.ad.room_groups(LEGACY_ROOM_PREFIX):
+                if group["guid"] in seen:
+                    continue
+                groups.append(dict(group, prefix=LEGACY_ROOM_PREFIX))
+                new = prefix + group["name"][len(LEGACY_ROOM_PREFIX):]
+                self.warn(f"AD-Gruppe {group['name']}: altes Präfix {LEGACY_ROOM_PREFIX} (reserviert), Raum wird "
+                          f"weiter abgeglichen; bitte in {new} umbenennen, der Raum bleibt erhalten")
         if not groups:
             self.result["rooms"] = {}
             return
@@ -831,8 +848,7 @@ class Sync:
                 account_of[name] = users[uid]
         seen = set()
         for group in sorted(groups, key=lambda g: g["name"].lower()):
-            title = group["description"] or group["name"][len(self.conf["rooms"].get("group_prefix", "")):] \
-                or group["name"]
+            title = group["description"] or group["name"][len(group.get("prefix", "")):] or group["name"]
             seen.add(group["guid"])
             room = known.get(group["guid"])
             if room is None:

@@ -27,7 +27,7 @@
           "description": "Chaträume aus AD-Gruppen: Jede Gruppe mit dem Präfix wird ein Raum (Name aus der Beschreibung der Gruppe); ihre Mitglieder (auch verschachtelt) mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird entfernt",
           "properties": {
             "enabled": {"type": "boolean", "default": true, "description": "Räume aus AD-Gruppen abgleichen"},
-            "group_prefix": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "default": "havora-room-", "description": "Präfix der AD-Gruppen (sAMAccountName), die Räume werden"},
+            "group_prefix": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "default": "room-", "description": "Präfix der AD-Gruppen (sAMAccountName), die Räume werden. Bis havora-chat 0.4.0 war die Vorgabe havora-room-; solche Gruppen bleiben Räume (mit Warnung, umbenennen behält den Raum)"},
             "encrypted": {"type": "boolean", "default": true, "description": "Neue Räume Ende-zu-Ende-verschlüsselt (wie private Räume in Element); gilt nur beim Anlegen"}
           }
         },

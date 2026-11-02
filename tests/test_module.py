@@ -36,7 +36,7 @@ CONFIG = {
              "call": {"udp_port": 7882, "tcp_port": 7881}, "max_upload_size": "100M",
              "remote_media_lifetime": "90d", "brand": "Chat", "language": "de", "log_level": "warning",
              "access": {"user_groups": ["havora-chat-users", "Geschäftsführung"], "bot_groups": ["havora-chat-bots"]},
-             "rooms": {"enabled": True, "group_prefix": "havora-room-", "encrypted": True}},
+             "rooms": {"enabled": True, "group_prefix": "room-", "encrypted": True}},
 }
 RULES = ("Notify=healthy", "HealthOnFailure=kill", "Restart=on-failure", "RestartSec=10s", "MemoryHigh=",
          "MemoryMax=", "HealthCmd=")
@@ -217,7 +217,7 @@ def test_mas_admin_api_and_client():
     assert sync["provider_id"] == ULID and sync["base_dn"] == "DC=ad,DC=muster,DC=de"
     assert sync["user_groups"] == ["havora-chat-users", "Geschäftsführung"]
     assert sync["mas_admin"] == "http://127.0.0.1:8087" and sync["matrix_url"] == "https://matrix.muster.de"
-    assert sync["rooms"]["group_prefix"] == "havora-room-"
+    assert sync["rooms"]["group_prefix"] == "room-"
     assert sync["answer_users"] == ["anna.muster", "ben.beispiel"]
     assert sync["module_bots"] == CHAT_BOTS
 
@@ -546,6 +546,8 @@ def test_schema():
     v = jsonschema.Draft202012Validator({**chat, "$defs": {**defs, **SCHEMA["$defs"]}})
     assert chat["properties"]["access"]["properties"]["user_groups"]["default"] == ["havora-chat-users"]
     assert chat["properties"]["access"]["properties"]["bot_groups"]["default"] == ["havora-chat-bots"]
+    # Raumgruppen ab 0.5.0: room- statt havora-room- (havora- ist reserviert)
+    assert chat["properties"]["rooms"]["properties"]["group_prefix"]["default"] == "room-"
     assert not list(v.iter_errors({"access": {"user_groups": ["Mitarbeiter", "Chef & Co"], "bot_groups": []}}))
     assert list(v.iter_errors({"access": {"user_groups": []}}))
     assert list(v.iter_errors({"access": {"user_groups": ["a,b"]}}))

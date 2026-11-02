@@ -24,7 +24,7 @@ loader.exec_module(ad)
 PROVIDER = "01K8HAVRA0CHAT0AVTHEN00000"
 CONF = {"server_name": "muster.de", "matrix_url": "https://matrix.muster.de", "base_dn": "DC=ad,DC=muster,DC=de",
         "user_groups": ["havora-chat-users"], "bot_groups": ["havora-chat-bots"],
-        "rooms": {"enabled": True, "group_prefix": "havora-room-", "encrypted": True},
+        "rooms": {"enabled": True, "group_prefix": "room-", "encrypted": True},
         "system_user": "havora-system", "provider_id": PROVIDER, "client_id": "01K8HAVRA0CHAT0SYNC0000000",
         "client_secret": "geheim", "mas": "http://mas", "mas_admin": "http://mas-admin", "synapse": "http://synapse"}
 
@@ -405,12 +405,12 @@ def room_of(server, guid):
 
 def test_room_from_group_join_and_kick(world):
     directory, server, run = world
-    directory.add("anna", groups=["havora-chat-users", "havora-room-projekt"])
+    directory.add("anna", groups=["havora-chat-users", "room-projekt"])
     directory.add("bert", groups=["havora-chat-users"])
-    directory.add("gast", groups=["havora-room-projekt"])   # ohne Chat-Zugang
-    directory.groups["havora-room-projekt"]["description"] = "Projekt Alpha"
+    directory.add("gast", groups=["room-projekt"])   # ohne Chat-Zugang
+    directory.groups["room-projekt"]["description"] = "Projekt Alpha"
     result = run()
-    room = room_of(server, "g-havora-room-projekt")
+    room = room_of(server, "g-room-projekt")
     data = server.rooms[room]
     assert data["state"][("m.room.name", "")] == {"name": "Projekt Alpha"}
     assert data["state"][("m.room.encryption", "")]["algorithm"] == "m.megolm.v1.aes-sha2"
@@ -418,43 +418,85 @@ def test_room_from_group_join_and_kick(world):
     assert "users" not in power and power["invite"] == 100
     assert power["events"]["org.matrix.msc3401.call.member"] == 0, "Anrufe im Raum"
     assert set(data["members"]) == {"@havora-system:muster.de", "@anna:muster.de"}
-    assert result["rooms"]["havora-room-projekt"]["joined"] == ["@anna:muster.de"]
+    assert result["rooms"]["room-projekt"]["joined"] == ["@anna:muster.de"]
     # Systemkonto: Admin, Token nach dem Lauf widerrufen
     system = server.uid("havora-system")
     assert server.users[system]["admin"] is True and server.tokens == {}
     # bert kommt dazu, anna geht
-    directory.groups["havora-room-projekt"]["members"] = {"bert"}
-    directory.groups["havora-room-projekt"]["description"] = "Projekt Beta"
+    directory.groups["room-projekt"]["members"] = {"bert"}
+    directory.groups["room-projekt"]["description"] = "Projekt Beta"
     result = run()
     assert server.rooms[room]["members"]["@anna:muster.de"] == ("leave", "@havora-system:muster.de")
     assert server.rooms[room]["members"]["@bert:muster.de"][0] == "join"
     assert server.rooms[room]["state"][("m.room.name", "")] == {"name": "Projekt Beta"}
     assert len(server.rooms) == 1, "kein zweiter Raum"
     # anna wieder in der Gruppe: wieder hinein (vom Abgleich entfernt, nicht selbst gegangen)
-    directory.groups["havora-room-projekt"]["members"] = {"anna", "bert"}
+    directory.groups["room-projekt"]["members"] = {"anna", "bert"}
     run()
     assert server.rooms[room]["members"]["@anna:muster.de"][0] == "join"
 
 
 def test_room_self_left_not_pulled_back_and_locked_kept(world):
     directory, server, run = world
-    directory.add("anna", groups=["havora-chat-users", "havora-room-team"])
-    directory.add("bert", groups=["havora-chat-users", "havora-room-team"])
+    directory.add("anna", groups=["havora-chat-users", "room-team"])
+    directory.add("bert", groups=["havora-chat-users", "room-team"])
     run()
-    room = room_of(server, "g-havora-room-team")
+    room = room_of(server, "g-room-team")
     server.rooms[room]["members"]["@anna:muster.de"] = ("leave", "@anna:muster.de")
     directory.accounts_["bert"]["disabled"] = True
     result = run()
     assert server.rooms[room]["members"]["@anna:muster.de"] == ("leave", "@anna:muster.de")
-    assert result["rooms"]["havora-room-team"]["left_self"] == ["@anna:muster.de"]
+    assert result["rooms"]["room-team"]["left_self"] == ["@anna:muster.de"]
     # Gesperrt bleibt Mitglied (Rückkehr), wird nicht entfernt
     assert server.rooms[room]["members"]["@bert:muster.de"][0] == "join"
-    assert result["rooms"]["havora-room-team"]["removed"] == []
+    assert result["rooms"]["room-team"]["removed"] == []
+
+
+def test_legacy_room_prefix_still_works_and_warns(world):
+    """Bestand bis havora-chat 0.4.0: Gruppen havora-room-* bleiben Räume, mit Warnung."""
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-alt", "room-neu"])
+    result = run()
+    old = room_of(server, "g-havora-room-alt")
+    assert server.rooms[old]["state"][("m.room.name", "")] == {"name": "alt"}
+    assert server.rooms[old]["members"]["@anna:muster.de"][0] == "join"
+    assert server.rooms[room_of(server, "g-room-neu")]["state"][("m.room.name", "")] == {"name": "neu"}
+    assert sorted(result["rooms"]) == ["havora-room-alt", "room-neu"]
+    warnings = [w for w in result["warnings"] if "havora-room-alt" in w]
+    assert len(warnings) == 1 and "room-alt" in warnings[0] and "umbenennen" in warnings[0]
+    assert not [w for w in result["warnings"] if "room-neu" in w]
+
+
+def test_legacy_room_renamed_keeps_room(world):
+    """Umbenennen havora-room-x → room-x: gleiche objectGUID, also derselbe Raum, keine Warnung mehr."""
+    directory, server, run = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-team"])
+    run()
+    room = room_of(server, "g-havora-room-team")
+    directory.groups["room-team"] = directory.groups.pop("havora-room-team")
+    result = run()
+    assert len(server.rooms) == 1 and room_of(server, "g-havora-room-team") == room
+    assert server.rooms[room]["members"]["@anna:muster.de"][0] == "join"
+    assert server.rooms[room]["state"][("m.room.name", "")] == {"name": "team"}
+    assert list(result["rooms"]) == ["room-team"]
+    assert not [w for w in result["warnings"] if "room" in w]
+
+
+def test_legacy_prefix_configured_explicitly(world):
+    """Wer group_prefix: havora-room- in der Antwortdatei behält, bekommt keine doppelte Suche."""
+    directory, server, _ = world
+    directory.add("anna", groups=["havora-chat-users", "havora-room-x"])
+    conf = dict(CONF, rooms={"enabled": True, "group_prefix": "havora-room-", "encrypted": True})
+    mas = ad.Mas(conf, transport=server)
+    result = ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))
+    assert list(result["rooms"]) == ["havora-room-x"]
+    assert server.rooms[room_of(server, "g-havora-room-x")]["state"][("m.room.name", "")] == {"name": "x"}
+    assert not [w for w in result["warnings"] if "Präfix" in w]
 
 
 def test_rooms_disabled(world):
     directory, server, run = world
-    directory.add("anna", groups=["havora-chat-users", "havora-room-x"])
+    directory.add("anna", groups=["havora-chat-users", "room-x"])
     conf = dict(CONF, rooms={"enabled": False})
     mas = ad.Mas(conf, transport=server)
     ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))

@@ -48,7 +48,7 @@ antivirus: {enabled: true}
 # bottest: Test-Modul mit Chat-Bot (tests/vm/bottest)
 modules: {optional: [vectortest, bottest]}
 # Chat mit Standardwerten: Föderation off, Zugang havora-chat-users, Bots
-# havora-chat-bots, Räume aus havora-room-*
+# havora-chat-bots, Räume aus room-* (und Altbestand havora-room-*)
 chat: {}
 proxy:
   acme:

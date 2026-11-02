@@ -72,7 +72,7 @@ chat:
     bot_groups: [havora-chat-bots]     # Bots und Dienstkonten, nur per Token
   rooms:
     enabled: true
-    group_prefix: havora-room-   # AD-Gruppen mit diesem Präfix werden Räume
+    group_prefix: room-          # AD-Gruppen mit diesem Präfix werden Räume (bis 0.4.0: havora-room-)
     encrypted: true              # neue Räume Ende-zu-Ende-verschlüsselt
   federation:
     mode: off                    # off (Standard) | allowlist | open
@@ -129,7 +129,9 @@ Entscheidungen Thorsten 2026-10-31. Das AD ist die einzige Quelle; nicht jedes A
 
 **Systemkonto** `@havora-system`: in MAS für SSO-Namen gesperrt, Admin für die Admin-API von Synapse; der Abgleich holt sich je Lauf ein Token (30 min) für Räume und Anzeigenamen und widerruft es am Ende.
 
-**Räume aus AD-Gruppen** (`chat.rooms`): Jede Gruppe `havora-room-…` wird ein Raum des Systemkontos. Name aus der Beschreibung der Gruppe (sonst der Name ohne Präfix), Kennzeichen `org.havora.ad_group` mit der objectGUID der Gruppe (Umbenennen der Gruppe behält den Raum). Privat, nur auf Einladung, verschlüsselt (`chat.rooms.encrypted`), Verlauf für Mitglieder; Einladen, Entfernen und Raumeinstellungen nur mit Stufe 100 (Systemkonto), Anrufe für alle. Mitglieder der Gruppe (auch verschachtelt) mit Matrix-Konto kommen direkt hinein (Admin-API `join`, keine Einladung); wer die Gruppe verlässt, wird entfernt. Wer selbst geht, wird nicht wieder hineingezogen. Gesperrte Konten bleiben Mitglied. Eine gelöschte Gruppe lässt den Raum unverändert (Warnung im Protokoll).
+**Räume aus AD-Gruppen** (`chat.rooms`): Jede Gruppe `room-…` wird ein Raum des Systemkontos. Name aus der Beschreibung der Gruppe (sonst der Name ohne Präfix), Kennzeichen `org.havora.ad_group` mit der objectGUID der Gruppe (Umbenennen der Gruppe behält den Raum). Privat, nur auf Einladung, verschlüsselt (`chat.rooms.encrypted`), Verlauf für Mitglieder; Einladen, Entfernen und Raumeinstellungen nur mit Stufe 100 (Systemkonto), Anrufe für alle. Mitglieder der Gruppe (auch verschachtelt) mit Matrix-Konto kommen direkt hinein (Admin-API `join`, keine Einladung); wer die Gruppe verlässt, wird entfernt. Wer selbst geht, wird nicht wieder hineingezogen. Gesperrte Konten bleiben Mitglied. Eine gelöschte Gruppe lässt den Raum unverändert (Warnung im Protokoll).
+
+**Präfix `room-` statt `havora-room-`** (ab 0.5.0, Entscheidung Thorsten 2026-11-02): `havora-` ist für Havoras technische Namen reserviert, SAMADCON legt solche Gruppen nicht mehr an. Bestehende Gruppen `havora-room-…` bleiben Räume: Der Abgleich liest das alte Präfix zusätzlich zum eingestellten und warnt je Gruppe im Journal (`WARNUNG AD-Gruppe havora-room-x: altes Präfix …`). Umbenennen (`samba-tool group rename havora-room-x --samaccountname=room-x --force-new-cn=room-x` bzw. RSAT) behält den Raum samt Verlauf, denn er hängt an der objectGUID der Gruppe. Bewusst keine automatische Umbenennung: Die Gruppen gehören dem Kunden (Skripte, Dokumentation, Rechte können den Namen nennen), und Lesen ist gefahrlos und jederzeit umkehrbar. Wer `group_prefix: havora-room-` in der Antwortdatei setzt, bekommt nur dieses Präfix, ohne Warnung.
 
 **Bots und Dienstkonten** (`chat.access.bot_groups`): AD-Konto in `havora-chat-bots`, Matrix-Konto legt der Abgleich an. Anmeldung nie per SSO (Authelia lässt sie nicht zum Client), sondern mit einem Token: `havora-chat bot token <name> [--days N] [--label TEXT]` legt eine persönliche Sitzung in MAS an (Scope Client-API und eigenes Gerät, Admin-API von MAS, kein interaktiver Schritt) und zeigt das Token einmal an; `bot list`, `bot revoke`. Laufzeit ab 0.3.1 standardmäßig 365 Tage, `--days 0` unbegrenzt. Sperrt der Abgleich den Bot, verfallen seine Tokens.
 
@@ -189,7 +191,8 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - Nicht-Mitglied abgewiesen (access_denied), auch e2e-bert vor der Aufnahme; MAS leer.
 - Mitglied direkt bzw. verschachtelt über e2e-team: Konto über die Vorlage von MAS, Subject `name:whenCreated`.
 - Konto vorab angelegt, SSO landet darin.
-- Raum aus `havora-room-projekt`: anlegen, hinzufügen, entfernen, wieder hinzufügen.
+- Raum aus `room-projekt`: anlegen, hinzufügen, entfernen, wieder hinzufügen.
+- Altbestand `havora-room-alt`: weiter abgeglichen mit Warnung; nach dem Umbenennen in `room-alt` derselbe Raum ohne Warnung.
 - Bot-Token: Anmeldung, Nachricht; deaktiviert, dann ungültig.
 - Deaktivieren bzw. Gruppe verlassen: gesperrt, Sitzungen weg, Token ungültig. Aktivieren: entsperrt, SSO.
 - Löschen und gleichnamig neu anlegen:
