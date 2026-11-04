@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+"""Hooks von havora-chat (havora-core >= 0.50.0).
+
+release (havora module purge eines anderen Moduls): Das Matrix-Konto des
+Bots @havora-bot-<modul> (module.yaml: chat_bot) wird in MAS endgültig
+deaktiviert. Abschalten sperrt es nur (bin/ad-sync, umkehrbar); nach purge
+gehört es zu keinem Modul mehr. Deaktivieren ist in Matrix endgültig, der
+Name bleibt belegt. Ist MAS nicht erreichbar bzw. der Chat nicht
+eingerichtet: Exit 75 (havora-core holt es nach). Nutzt Mas und load_conf
+aus bin/ad-sync.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+LATER = 75
+PREFIX = "havora-bot-"
+
+
+def adsync():
+    path = Path(__file__).resolve().parent / "ad-sync"
+    loader = importlib.machinery.SourceFileLoader("havora_chat_ad_sync", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def release(data, sync=None):
+    localpart = data.get("chat_bot")
+    if not localpart:
+        return
+    if not localpart.startswith(PREFIX):
+        raise SystemExit(f"kein Bot-Name: {localpart}")
+    sync = sync or adsync()
+    try:
+        conf = sync.load_conf(sync.CONF)
+    except (OSError, ValueError, sync.SyncError) as e:
+        print(f"Chat nicht eingerichtet ({e}), später erneut")
+        sys.exit(LATER)
+    mas = sync.Mas(conf)
+    try:
+        found = mas.call("GET", f"/users/by-username/{sync.q(localpart)}", expect=(200, 404)) or {}
+        user = found.get("data") or {}
+        if not user.get("id"):
+            print(f"@{localpart}: kein Konto")
+            return
+        if (user.get("attributes") or {}).get("deactivated_at"):
+            print(f"@{localpart}: schon deaktiviert")
+            return
+        mas.call("POST", f"/users/{user['id']}/deactivate")
+    except OSError as e:
+        print(f"MAS nicht erreichbar ({e}), später erneut")
+        sys.exit(LATER)
+    except sync.SyncError as e:
+        if getattr(e, "transient", False):
+            print(f"MAS: {e}, später erneut")
+            sys.exit(LATER)
+        raise SystemExit(f"@{localpart} nicht deaktiviert: {e}")
+    print(f"@{localpart} deaktiviert (Modul {data['module']})")
+
+
+def main():
+    hook = os.environ.get("HAVORA_HOOK")
+    data = json.loads(sys.stdin.readline())
+    if hook == "release":
+        release(data)
+    else:
+        raise SystemExit(f"unbekannter Hook {hook}")
+
+
+if __name__ == "__main__":
+    main()
