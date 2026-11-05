@@ -153,7 +153,7 @@ def test_module_contract():
             assert entry["mode"] == "0600" and entry.get("owner", "root") == owner, entry["template"]
     assert os.access(MODULE / "bin/status", os.X_OK) and os.access(MODULE / "bin/ad-sync", os.X_OK)
     assert META["enable"] == ["havora-chat-sync.timer"]
-    assert {"name": "mas_admin_client", "type": "token"} in META["secrets"]
+    assert {"name": "mas_admin_client", "type": "token", "rotate": "restart"} in META["secrets"]
 
 
 def test_oidc_client_matches_mas_provider():

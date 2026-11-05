@@ -41,19 +41,25 @@ oidc_clients:
     allowed_groups: config.chat.access.user_groups
 databases: [synapse, mas]
 secrets:
-  - {name: synapse_macaroon, type: token}
-  - {name: synapse_form, type: token}
+  # rotate (havora-core >= 0.49.0): restart = neuer Wert, Neustart; never mit
+  # Begründung (havora secret list)
+  - {name: synapse_macaroon, type: token, rotate_note: "signiert Zugangstokens: Wechsel meldet alle Geräte ab"}
+  - {name: synapse_form, type: token, rotate: restart}
   # Gemeinsames Secret von Synapse und MAS (Admin-API, Token-Prüfung)
-  - {name: mas_matrix, type: token}
+  - {name: mas_matrix, type: token, rotate: restart}
   # Verschlüsselung von Cookies und Datenbankfeldern in MAS (32 Byte als
   # Hex aus dem Passwort); nie ändern, sonst sind die Daten weg
-  - {name: mas_encryption, type: password}
+  - {name: mas_encryption, type: password, rotate_note: "verschlüsselt Datenbankfelder von MAS: nie ändern"}
   # Signaturschlüssel von MAS (ID-Token)
-  - {name: mas_rsa, type: rsa, bits: 2048}
+  - {name: mas_rsa, type: rsa, bits: 2048, rotate_note: "Signierschlüssel der ID-Token: Wechsel nur mit Übergang"}
   # API-Schlüssel havora von LiveKit (lk-jwt-service, Webhooks)
-  - {name: livekit_secret, type: token}
+  - {name: livekit_secret, type: token, rotate: restart}
   # Client des Abgleichs mit dem AD bei MAS (Admin-API, client_credentials)
-  - {name: mas_admin_client, type: token}
+  - {name: mas_admin_client, type: token, rotate: restart}
+# havora-core >= 0.50.0: release deaktiviert nach havora module purge den
+# Bot des entfernten Moduls (bin/hooks)
+hooks:
+  release: bin/hooks
 healthchecks: [havora-chat-synapse, havora-chat-mas, havora-chat-element-web, havora-chat-livekit, havora-chat-lk-jwt]
 # Mail (Synapse: ungelesene Nachrichten, MAS: Konto): ohne havora-mail über
 # smtp, sonst über Stalwart (Konto havora-smtp-chat)

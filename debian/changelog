@@ -1,3 +1,14 @@
+havora-chat (0.6.0) unstable; urgency=medium
+
+  * Für havora secret rotate und havora module purge (havora-core 0.50.0,
+    Entscheidung Thorsten 2026-11-04): Secrets eingestuft (synapse_form,
+    mas_matrix, livekit_secret, mas_admin_client rotate: restart;
+    synapse_macaroon, mas_encryption, mas_rsa nie, mit Begründung).
+    bin/hooks: release deaktiviert den Bot @havora-bot-<modul> eines
+    entfernten Moduls in MAS. Braucht havora-core >= 0.50.0.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 05 Nov 2026 04:30:00 +0100
+
 havora-chat (0.5.0) unstable; urgency=medium
 
   * Raumgruppen: Vorgabe für chat.rooms.group_prefix ist room- statt
