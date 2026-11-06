@@ -232,3 +232,7 @@ Chat und Datenbank zusammen etwa 0,4–0,5 GB bei zwei Nutzern; mit Föderation 
 - **LiveKit nach Neustart einmal hängen geblieben** (E2E-Lauf 6 von 7): Unit `activating`, Container aber `healthy` (Benachrichtigung von `Notify=healthy` offenbar verloren); in vier weiteren Neustarts nicht wieder aufgetreten. Beobachten; ggf. Fehlerbericht an Podman (5.4).
 
 Lizenz: AGPL-3.0-or-later.
+
+## Dashboard
+
+Ab 0.7.0 meldet das Modul Kacheln für das Dashboard unter `start.<domain>/portal/` an (`portal` in `module.yaml`, Modulvertrag aus havora-core 0.67.0, Darstellung havora-proxy 0.17.0): Chat (Dienste), Chat-Konto (Mein Konto, account.<domain>), Element (Apps). Gäste sehen keine Kacheln.

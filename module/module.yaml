@@ -92,6 +92,35 @@ notices:
 status_checks:
   # Synapse, MAS, Element Web, LiveKit, lk-jwt-service (bin/status)
   - run: bin/status
+# Kacheln im Dashboard start.<domain>/portal/ (havora-proxy >= 0.17.0,
+# Modulvertrag portal ab havora-core 0.67.0)
+portal:
+  - id: chat
+    title: Chat
+    description:
+      de: Nachrichten, Räume und Anrufe im Team (Element)
+      en: Messages, rooms and calls with your team (Element)
+    host: chat
+    icon: chat
+    order: 30
+  - id: chat-konto
+    section: account
+    title: {de: Chat-Konto, en: Chat account}
+    description:
+      de: Geräte und Sitzungen im Chat verwalten
+      en: Manage devices and sessions in chat
+    host: account
+    icon: account
+    order: 30
+  - id: element
+    section: apps
+    title: Element
+    description:
+      de: Chat-App für Handy und Computer
+      en: Chat app for phone and computer
+    url: https://element.io/download
+    icon: download
+    order: 30
 files:
   - template: synapse.yaml.j2
     dest: "{{ home }}/synapse.yaml"
