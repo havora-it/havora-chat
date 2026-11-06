@@ -1,7 +1,7 @@
 havora-chat (0.7.0) unstable; urgency=medium
 
   * Kacheln für das Dashboard unter start.<domain> (Modulvertrag portal,
-    havora-core 0.66.0, Darstellung havora-proxy 0.17.0): Chat (Dienste),
+    havora-core 0.67.0, Darstellung havora-proxy 0.17.0): Chat (Dienste),
     Chat-Konto (Mein Konto, account.<domain>), Element (Apps).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 06 Nov 2026 12:00:00 +0100
