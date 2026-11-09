@@ -98,6 +98,19 @@ account:
   account_deactivation_allowed: false
   login_with_email_allowed: false
 
+# Inaktive Sitzungen beenden (betrieb/sitzungsdauer.md, Entscheidung
+# 10.11.2026): nach 90 Tagen ohne Aktivität, passend zu den Refresh-Tokens
+# der Apps. Gilt für Browser-Sitzungen bei MAS (user), Element und Apps
+# (oauth) und alte Anmeldungen über /login (compat). MAS 1.28 prüft alle
+# 15 min; 90 Tage (7776000 s) ist das Höchstmaß der Option. Aktive Nutzer
+# merken nichts: Jeder Abruf mit dem Token zählt als Aktivität.
+experimental:
+  inactive_session_expiration:
+    ttl: 7776000
+    expire_user_sessions: true
+    expire_oauth_sessions: true
+    expire_compat_sessions: true
+
 branding:
   service_name: {{ config.customer.name | tojson }}
 
