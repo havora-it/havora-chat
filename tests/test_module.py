@@ -258,6 +258,15 @@ def test_mas_no_passwords_db_and_secrets():
     assert yaml.safe_load(render("mas.yaml.j2", no_relay))["email"]["transport"] == "blackhole"
 
 
+def test_mas_inactive_session_expiration():
+    # MAS 1.28: experimental.inactive_session_expiration, ttl in Sekunden
+    # (höchstens 7776000 = 90 Tage), je Sitzungsart abschaltbar
+    exp = yaml.safe_load(render("mas.yaml.j2"))["experimental"]["inactive_session_expiration"]
+    assert exp == {"ttl": 90 * 24 * 3600, "expire_user_sessions": True,
+                   "expire_oauth_sessions": True, "expire_compat_sessions": True}
+    assert 600 <= exp["ttl"] <= 7_776_000
+
+
 def test_mail_via_stalwart():
     """Mit havora-mail: Synapse und MAS über Stalwart (Konto havora-smtp-chat, 127.0.0.1)."""
     config = dict(CONFIG, mail={})
