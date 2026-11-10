@@ -17,7 +17,7 @@ havora-chat (0.8.0) unstable; urgency=medium
   * VM-E2E: access.exposure chat.clients public; nmap erwartet 443 und
     7881 (Port 80 zu seit havora-proxy 0.24.0).
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 13:56:05 +0100
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 23:00:00 +0100
 
 havora-chat (0.7.0) unstable; urgency=medium
 
