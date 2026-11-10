@@ -3,5 +3,6 @@
 # UDP {{ config.chat.call.udp_port }} (alle Teilnehmer über einen Port) und
 # TCP {{ config.chat.call.tcp_port }}, wenn UDP gesperrt ist. Die
 # Signalisierung (7880) bleibt auf 127.0.0.1 hinter havora-proxy.
-add element inet host public_tcp { {{ config.chat.call.tcp_port }} }
-add element inet host public_udp { {{ config.chat.call.udp_port }} }
+# Ab havora-chat 0.8.0 (ADR 0042) trägt havora-core beide Ports aus
+# exposure chat.clients in 30-exposure.nft ein (öffentlich bzw. intern);
+# diese Datei bleibt leer, damit ein Update den alten Inhalt ersetzt.

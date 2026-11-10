@@ -1,16 +1,22 @@
 {%- set fed = config.chat.federation.mode -%}
-{%- set internal = [config.access.wireguard.address | network] + config.access.internal_networks + ["127.0.0.0/8", "::1"] -%}
 {%- set server = '{"m.server": "' ~ hostname('matrix') ~ ':443"}' -%}
 {%- set client = '{"m.homeserver": {"base_url": "https://' ~ hostname('matrix') ~ '"}, "org.matrix.msc4143.rtc_foci": [{"type": "livekit", "livekit_service_url": "https://' ~ hostname('call') ~ '/livekit/jwt"}]}' -%}
 # Von havora verwaltet (Modul chat) – nicht von Hand ändern.
 
 # Matrix-Homeserver (Synapse). Anmelden, Abmelden und Token erneuern
-# übernimmt MAS (compat); die Verwaltungs-Schnittstellen von Synapse
-# (/_synapse/admin, /_synapse/mas) nur intern.
+# übernimmt MAS (compat). Erreichbar nach ADR 0042: öffentlich, wenn
+# chat.clients öffentlich ist oder die Föderation an ist (chat.federation,
+# required), sonst intern. Die Verwaltungs-Schnittstellen von Synapse
+# (/_synapse/admin, /_synapse/mas) immer nur intern (havora-only-internal,
+# havora-proxy >= 0.24.0, dieselben Netze wie havora-internal).
 {{ hostname('matrix') }} {
-	import havora-public
+	import havora-{{ visibility('matrix') }}
 	@chat_wk_server path /.well-known/matrix/server
 	handle @chat_wk_server {
+{%- if fed == 'off' %}
+		# Föderation aus: Server-Erkennung nur intern (lk-jwt-service)
+		import havora-only-internal
+{%- endif %}
 		header Content-Type application/json
 		respond `{{ server }}` 200
 	}
@@ -20,20 +26,14 @@
 		header Access-Control-Allow-Origin *
 		respond `{{ client }}` 200
 	}
-	@chat_admin {
-		path /_synapse/admin/* /_synapse/mas/*
-		not remote_ip {{ internal | join(" ") }}
+	@chat_admin path /_synapse/admin/* /_synapse/mas/*
+	handle @chat_admin {
+		import havora-only-internal
+		reverse_proxy 127.0.0.1:8008
 	}
-	error @chat_admin "nur intern erreichbar" 403
 {%- if fed == 'off' %}
 	# Föderation aus (chat.federation.mode off): Server-zu-Server-API zu,
-	# bis auf openid/userinfo (Prüfung der Nutzer für Anrufe); die
-	# Server-Erkennung nur für den Server selbst (lk-jwt-service)
-	@chat_wk_server_extern {
-		path /.well-known/matrix/server
-		not remote_ip {{ internal | join(" ") }}
-	}
-	error @chat_wk_server_extern "Föderation ist aus" 404
+	# bis auf openid/userinfo (Prüfung der Nutzer für Anrufe)
 	@chat_federation {
 		path /_matrix/federation/* /_matrix/key/*
 		not path /_matrix/federation/v1/openid/userinfo
@@ -49,9 +49,10 @@
 	}
 }
 
-# Chat im Browser (Element Web); nicht in fremde Seiten einbettbar
+# Chat im Browser (Element Web); nicht in fremde Seiten einbettbar.
+# chat, account und call: Standard intern (exposure chat.clients)
 {{ hostname('chat') }} {
-	import havora-public
+	import havora-{{ visibility('chat') }}
 	header {
 		X-Frame-Options SAMEORIGIN
 		Content-Security-Policy "frame-ancestors 'self'"
@@ -62,14 +63,14 @@
 # Anmeldung, Konto und Geräte (MAS); die Anmeldung selbst leitet MAS an
 # Authelia ({{ hostname('sso') }}) weiter
 {{ hostname('account') }} {
-	import havora-public
+	import havora-{{ visibility('account') }}
 	reverse_proxy 127.0.0.1:8085
 }
 
 # Anrufe (Element Call): Tokens von lk-jwt-service, Signalisierung von
 # LiveKit (WebSocket); Medien laufen direkt über TCP/UDP an LiveKit
 {{ hostname('call') }} {
-	import havora-public
+	import havora-{{ visibility('call') }}
 	handle_path /livekit/jwt/* {
 		reverse_proxy 127.0.0.1:8070
 	}

@@ -85,7 +85,8 @@ nmap_extern() {
 		for f in 4 6; do
 			open=\$(grep -o '[0-9]*/open/tcp' /tmp/nmap\$f.txt | cut -d/ -f1 | sort -n | xargs)
 			echo \"MESSUNG nmap IPv\$f TCP offen: \$open\"
-			[ \"\$open\" = '80 443 7881' ] || rc=1
+			# Port 80 zu ab havora-proxy 0.24.0 (ADR 0042), 7881 mit chat.clients public
+			[ \"\$open\" = '443 7881' ] || rc=1
 		done
 		udp=\$(grep -o '[0-9]*/open[|a-z]*/udp' /tmp/nmapu.txt | xargs)
 		echo \"MESSUNG nmap IPv4 UDP (Auswahl) offen bzw. ohne Antwort: \$udp\"
