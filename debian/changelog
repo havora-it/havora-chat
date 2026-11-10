@@ -1,3 +1,12 @@
+havora-chat (0.7.1) unstable; urgency=medium
+
+  * MAS beendet Sitzungen nach 90 Tagen ohne Aktivität (experimental.
+    inactive_session_expiration, ttl 7776000 s, für Browser-, OAuth- und
+    Compat-Sitzungen; Entscheidung 10.11.2026, betrieb/sitzungsdauer.md).
+    Test und README ergänzt.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 12:00:00 +0100
+
 havora-chat (0.7.0) unstable; urgency=medium
 
   * Kacheln für das Dashboard unter start.<domain> (Modulvertrag portal,
