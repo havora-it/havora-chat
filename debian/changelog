@@ -1,3 +1,24 @@
+havora-chat (0.8.0) unstable; urgency=medium
+
+  * Erreichbarkeit nach ADR 0042: exposure statt hostnames.
+    chat.clients (matrix, chat, account, call; LiveKit 7881/tcp und
+    7882/udp; needs identity.sso, turn.turn) optional, Standard intern.
+    chat.federation (matrix) required, nur bei chat.federation.mode
+    allowlist bzw. open. Öffentlich mit
+    havora exposure set chat.clients public.
+  * Caddy über import havora-{{ visibility(…) }}; /_synapse/admin und
+    /_synapse/mas immer intern über havora-only-internal (havora-proxy
+    >= 0.24.0) statt eigener remote_ip-Liste, ebenso
+    /.well-known/matrix/server bei Föderation off (von außen jetzt 403
+    statt 404, auch unter der Hauptdomain).
+  * LiveKit-Ports aus exposure (30-exposure.nft von havora-core);
+    50-chat.nft bleibt leer.
+  * Depends havora-core (>= 0.120.0), havora-proxy (>= 0.24.0).
+  * VM-E2E: access.exposure chat.clients public; nmap erwartet 443 und
+    7881 (Port 80 zu seit havora-proxy 0.24.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 10 Nov 2026 13:56:05 +0100
+
 havora-chat (0.7.0) unstable; urgency=medium
 
   * Kacheln für das Dashboard unter start.<domain> (Modulvertrag portal,

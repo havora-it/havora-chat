@@ -23,10 +23,47 @@ datasets:
 # identity: Authelia als OIDC-Anbieter von MAS; proxy: Adressen und
 # Hauptdomain (.well-known, havora-proxy >= 0.5.0); db: PostgreSQL
 requires: [host, identity, proxy, db]
-# matrix.<domain> (Synapse, Client-API), chat.<domain> (Element Web),
-# account.<domain> (MAS: Anmeldung, Konto, Geräte), call.<domain>
-# (LiveKit und lk-jwt-service); übersteuerbar mit domain.hostnames
-hostnames: [matrix, chat, account, call]
+# Erreichbarkeit (ADR 0042, havora-core >= 0.120.0): matrix.<domain>
+# (Synapse, Client-API), chat.<domain> (Element Web), account.<domain> (MAS:
+# Anmeldung, Konto, Geräte), call.<domain> (LiveKit und lk-jwt-service);
+# übersteuerbar mit domain.hostnames. Clients Standard intern; die
+# Föderation braucht matrix öffentlich, solange chat.federation.mode nicht
+# off ist. Die LiveKit-Ports trägt havora-core in 30-exposure.nft ein.
+exposure:
+  - id: clients
+    class: optional
+    default: internal
+    hostnames: [matrix, chat, account, call]
+    ports:
+      - {proto: tcp, port: "{{ config.chat.call.tcp_port }}"}
+      - {proto: udp, port: "{{ config.chat.call.udp_port }}"}
+    needs: [identity.sso, turn.turn]
+    label: {de: Chat und Anrufe (Element), en: Chat and calls (Element)}
+    reason:
+      de: Element am Handy und unterwegs ohne VPN, Anrufe mit Element Call
+      en: Element on phones and on the road without VPN, calls with Element Call
+    if_internal:
+      de: >-
+        Chat und Anrufe nur im Büro bzw. über VPN; keine
+        Push-Benachrichtigung von außen.
+      en: >-
+        Chat and calls only in the office or via VPN; no push notifications
+        from outside.
+    paths:
+      - path: /_synapse/admin
+        zone: internal
+        reason: {de: Admin-API von Synapse, en: Synapse admin API}
+      - path: /_synapse/mas
+        zone: internal
+        reason: {de: Schnittstelle zwischen Synapse und MAS, en: Interface between Synapse and MAS}
+  - id: federation
+    class: required
+    when: "config.chat.federation.mode != 'off'"
+    hostnames: [matrix]
+    label: {de: Matrix-Föderation, en: Matrix federation}
+    reason:
+      de: Fremde Homeserver liefern Nachrichten ein (chat.federation.mode allowlist bzw. open).
+      en: Other homeservers deliver messages (chat.federation.mode allowlist or open).
 oidc_clients:
   # MAS meldet sich bei Authelia an (vertraulich, PKCE). Der Pfad endet
   # mit der ULID des Anbieters in mas.yaml.j2 (upstream_oauth2)
@@ -195,7 +232,9 @@ files:
     dest: /etc/havora/proxy.d/apex/chat.caddy
     check: [/usr/sbin/havora-proxy, check]
     reload: [havora-proxy-reload.service]
-  # LiveKit (Network=host): ICE über TCP 7881 und UDP 7882 öffentlich
+  # LiveKit (Network=host): ICE über TCP 7881 und UDP 7882; die Ports
+  # kommen ab 0.8.0 aus exposure chat.clients (30-exposure.nft), die Datei
+  # bleibt leer, damit der alte Inhalt verschwindet
   - template: chat.nft.j2
     dest: /etc/havora/firewall.d/50-chat.nft
     check: [nft, -c, -f, /usr/share/havora-firewall/host.nft]

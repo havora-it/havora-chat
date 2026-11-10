@@ -108,12 +108,28 @@ def env(directory, config):
     e.globals.update(config=config, facts={}, module=META, home="/srv/hv/chat", hostname=hostname,
                      secret=lambda n: FAKE.get(n, f"geheim-{n}"),
                      oidc_clients=clients, ldap_accounts=[], databases=[], chat_bots=CHAT_BOTS, smtp=smtp_helper(config, "chat"), smtp_local=lambda: "mail" in config,
-                     database=database)
+                     database=database, visibility=fake_visibility(config))
     return e
+
+
+def fake_visibility(config):
+    """Nachbau von visibility() (havora-core >= 0.109.0): chat, account, call folgen chat.clients
+    (Standard intern); matrix ist zusätzlich öffentlich, solange die Föderation an ist."""
+    def visibility(label):
+        assert label in ("matrix", "chat", "account", "call"), label
+        clients = ((config.get("access") or {}).get("exposure") or {}).get("chat.clients", "internal")
+        if label == "matrix" and config["chat"]["federation"]["mode"] != "off":
+            return "public"
+        return clients
+    return visibility
 
 
 def render(name, config=None, quadlet=False):
     return env(MODULE / ("quadlet" if quadlet else "templates"), config or CONFIG).get_template(name).render()
+
+
+def condition(text, config):
+    return bool(env(MODULE, config).compile_expression(text)())
 
 
 def configured(**chat):
@@ -136,7 +152,10 @@ def parse(text):
 def test_module_contract():
     assert META["name"] == "chat" and META["package"] == "havora-chat" and META["tier"] == "base"
     assert META["user"] == "hv-chat" and META["requires"] == ["host", "identity", "proxy", "db"]
-    assert META["hostnames"] == ["matrix", "chat", "account", "call"]
+    # Namen nur unter exposure (ADR 0042)
+    assert "hostnames" not in META and "internal_hostnames" not in META
+    assert [(e["id"], e["class"], e["hostnames"]) for e in META["exposure"]] == [
+        ("clients", "optional", ["matrix", "chat", "account", "call"]), ("federation", "required", ["matrix"])]
     assert META["databases"] == ["synapse", "mas"]
     datasets = {d["name"]: d.get("properties", {}) for d in META["datasets"]}
     assert datasets == {"chat": {}, "chat/data": {}, "chat/media": {"recordsize": "1M"}}
@@ -437,32 +456,131 @@ def test_turn():
 
 
 def test_firewall_snippet():
+    """Ports kommen ab 0.8.0 aus exposure chat.clients (30-exposure.nft); das Snippet bleibt leer."""
     text = render("chat.nft.j2")
-    assert "add element inet host public_tcp { 7881 }" in text
-    assert "add element inet host public_udp { 7882 }" in text
+    assert "add " not in text and all(line.startswith("#") for line in text.splitlines() if line.strip())
+
+
+def public(config=None, **exposure):
+    config = copy.deepcopy(config or CONFIG)
+    config["access"]["exposure"] = exposure or {"chat.clients": "public"}
+    return config
+
+
+def site(text, host):
+    """Block einer Site (bis zur schließenden Klammer am Zeilenanfang)."""
+    start = text.index(f"{host} {{")
+    return text[start:text.index("\n}", start) + 2]
 
 
 def test_proxy_routes():
     text = render("proxy.caddy.j2")
     for host in ("matrix.muster.de {", "chat.muster.de {", "account.muster.de {", "call.muster.de {"):
         assert host in text
-    assert text.count("import havora-public") == 4
+    # Standard: Clients intern, Föderation aus (CONFIG) → alles intern
+    assert text.count("import havora-internal\n") == 4 and "havora-public" not in text
     assert "reverse_proxy 127.0.0.1:8008" in text and "reverse_proxy 127.0.0.1:8085" in text
     assert "handle_path /livekit/jwt/*" in text and "handle_path /livekit/sfu/*" in text
-    assert 'error @chat_federation "Föderation ist aus" 403' in text
     assert "not path /_matrix/federation/v1/openid/userinfo" in text
-    assert "not remote_ip 10.77.0.0/24 192.168.10.0/24 127.0.0.0/8 ::1" in text
-    assert "@chat_wk_server_extern" in text
-    open_ = render("proxy.caddy.j2", configured(federation={"mode": "open"}))
-    assert "@chat_federation" not in open_ and "@chat_wk_server_extern" not in open_
-    assert "@chat_wk_server_extern" in render("proxy-apex.caddy.j2")
-    assert "@chat_wk_server_extern" not in render("proxy-apex.caddy.j2", configured(federation={"mode": "open"}))
+    assert "remote_ip" not in text
     apex = render("proxy-apex.caddy.j2")
     server = re.search(r"respond `(.*?)` 200", apex).group(1)
     assert json.loads(server) == {"m.server": "matrix.muster.de:443"}
     client = json.loads(re.findall(r"respond `(.*?)` 200", apex)[1])
     assert client["m.homeserver"]["base_url"] == "https://matrix.muster.de"
     assert client["org.matrix.msc4143.rtc_foci"][0]["livekit_service_url"] == "https://call.muster.de/livekit/jwt"
+
+
+def handle(block, matcher):
+    start = block.index(f"handle {matcher} {{")
+    return block[start:block.index("\n\t}", start) + 3]
+
+
+@pytest.mark.parametrize("config", ["default", "clients", "federation"])
+def test_proxy_admin_always_internal(config):
+    """/_synapse/admin und /_synapse/mas immer intern, auch wenn matrix öffentlich ist."""
+    cfg = {"default": CONFIG, "clients": public(), "federation": configured(federation={"mode": "open"})}[config]
+    matrix = site(render("proxy.caddy.j2", cfg), "matrix.muster.de")
+    admin = handle(matrix, "@chat_admin")
+    assert "@chat_admin path /_synapse/admin/* /_synapse/mas/*" in matrix
+    assert admin.index("import havora-only-internal") < admin.index("reverse_proxy 127.0.0.1:8008")
+
+
+def test_proxy_visibility():
+    # Clients öffentlich: alle vier Sites öffentlich
+    text = render("proxy.caddy.j2", public())
+    assert text.count("import havora-public\n") == 4
+    # Nur Föderation: matrix öffentlich, chat/account/call intern
+    text = render("proxy.caddy.j2", configured(federation={"mode": "allowlist"}))
+    assert "matrix.muster.de {\n\timport havora-public\n" in text
+    for host in ("chat", "account", "call"):
+        assert f"{host}.muster.de {{\n\timport havora-internal\n" in text
+
+
+def test_federation_off_and_on():
+    off = render("proxy.caddy.j2")
+    matrix = site(off, "matrix.muster.de")
+    assert 'error @chat_federation "Föderation ist aus" 403' in matrix
+    assert "import havora-only-internal" in handle(matrix, "@chat_wk_server")
+    assert "import havora-only-internal" in render("proxy-apex.caddy.j2")
+    for mode in ("open", "allowlist"):
+        cfg = configured(federation={"mode": mode})
+        on = render("proxy.caddy.j2", cfg)
+        assert "@chat_federation" not in on
+        assert "import havora-only-internal" not in handle(site(on, "matrix.muster.de"), "@chat_wk_server")
+        assert "havora-only-internal" not in render("proxy-apex.caddy.j2", cfg)
+
+
+def test_exposure_declaration():
+    clients, federation = META["exposure"]
+    assert clients.get("default", "internal") == "internal"
+    assert clients["needs"] == ["identity.sso", "turn.turn"]
+    for entry in META["exposure"]:
+        for key in ("label", "reason") + (("if_internal",) if entry["class"] == "optional" else ()):
+            assert entry[key]["de"] and entry[key]["en"], (entry["id"], key)
+    assert [p["path"] for p in clients["paths"]] == ["/_synapse/admin", "/_synapse/mas"]
+    assert not condition(federation["when"], CONFIG)
+    assert condition(federation["when"], configured(federation={"mode": "open"}))
+    assert condition(federation["when"], configured(federation={"mode": "allowlist"}))
+    ports = [(p["proto"], env(MODULE, CONFIG).from_string(p["port"]).render()) for p in clients["ports"]]
+    assert ports == [("tcp", "7881"), ("udp", "7882")]
+
+
+def core_state(config):
+    """Wirksamer Stand mit dem echten havora-core (HAVORA_CORE_SRC, >= 0.109.0)."""
+    import shutil
+    import tempfile
+    exposure = pytest.importorskip("havora.exposure")
+    from havora.modules import load_modules
+    work = Path(tempfile.mkdtemp())
+    try:
+        shutil.copytree(MODULE, work / "chat")
+        state = exposure.compute(copy.deepcopy(config), load_modules(work))
+    finally:
+        shutil.rmtree(work)
+    return ({k: v["visibility"] for k, v in state["services"].items()},
+            {k: v["visibility"] for k, v in state["labels"].items()},
+            {(p["proto"], p["port"]): p["visibility"] for p in state["ports"]})
+
+
+def test_exposure_with_core():
+    services, labels, ports = core_state(CONFIG)
+    assert services == {"chat.clients": "internal"}
+    assert set(labels.values()) == {"internal"} and set(ports.values()) == {"internal"}
+    assert ports == {("tcp", "7881"): "internal", ("udp", "7882"): "internal"}
+    # Föderation an: nur matrix öffentlich
+    services, labels, ports = core_state(configured(federation={"mode": "open"}))
+    assert services == {"chat.clients": "internal", "chat.federation": "public"}
+    assert labels == {"matrix": "public", "chat": "internal", "account": "internal", "call": "internal"}
+    assert set(ports.values()) == {"internal"}
+    # Clients öffentlich: alles öffentlich samt LiveKit-Ports
+    services, labels, ports = core_state(public())
+    assert set(labels.values()) == {"public"} and set(ports.values()) == {"public"}
+
+
+def test_module_lint_with_core():
+    modules = pytest.importorskip("havora.modules")
+    assert modules.lint_module(MODULE) == []
 
 
 def test_hostnames_override():

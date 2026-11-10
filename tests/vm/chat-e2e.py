@@ -387,9 +387,10 @@ def step_federation(mode, allowed=None, denied=None):
 def step_federation_off():
     """Server-zu-Server-API von außen zu, openid/userinfo erreichbar (Synapse antwortet selbst)."""
     b = Browser()
+    # ab havora-chat 0.8.0 havora-only-internal (403), vorher 404
     for status, data in well_known_server():
-        if status != 404:
-            fail(f".well-known/matrix/server bei Föderation off von außen: HTTP {status}")
+        if status != 403:
+            fail(f".well-known/matrix/server bei Föderation off von außen: HTTP {status}, erwartet 403")
     for path in ("/_matrix/federation/v1/version", "/_matrix/key/v2/server",
                  "/_matrix/federation/v1/query/profile?user_id=%40e2e-anna%3A" + identity.domain()):
         status, _, data = b.request("GET", f"https://{host('matrix')}{path}")
@@ -403,7 +404,7 @@ def step_federation_off():
         status, _, _ = b.request("GET", f"https://{host('matrix')}{path}")
         if status != 403:
             fail(f"{path} von außen: HTTP {status}, erwartet 403")
-    print("OK Föderation aus: /_matrix/federation/*, /_matrix/key/* 403, .well-known/matrix/server 404; "
+    print("OK Föderation aus: /_matrix/federation/*, /_matrix/key/* 403, .well-known/matrix/server 403; "
           "openid/userinfo erreicht Synapse (401 ohne gültiges Token); /_synapse/admin und /_synapse/mas von außen 403")
 
 
