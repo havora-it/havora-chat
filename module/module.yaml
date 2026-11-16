@@ -9,7 +9,7 @@ name: chat
 package: havora-chat
 # Basispaket (CLAUDE.md, havora-base), nicht in der Minimalausstattung;
 # aktiv, sobald das Paket installiert ist
-tier: base
+tier: standard
 user: hv-chat
 datasets:
   # Home: Konfiguration (Synapse, MAS, Element, LiveKit), Podman-Speicher
