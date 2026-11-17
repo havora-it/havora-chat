@@ -150,7 +150,7 @@ def parse(text):
 
 
 def test_module_contract():
-    assert META["name"] == "chat" and META["package"] == "havora-chat" and META["tier"] == "base"
+    assert META["name"] == "chat" and META["package"] == "havora-chat" and META["tier"] == "standard"
     assert META["user"] == "hv-chat" and META["requires"] == ["host", "identity", "proxy", "db"]
     # Namen nur unter exposure (ADR 0042)
     assert "hostnames" not in META and "internal_hostnames" not in META
