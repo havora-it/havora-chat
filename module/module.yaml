@@ -126,6 +126,17 @@ notices:
       ausliefern (Inhalt: README von havora-chat), sonst finden Apps wie
       Element X den Server nur über matrix.<domain> und die Föderation
       geht nicht
+# Öffnende Schalter (havora-core >= 0.145.0): Prüfung Schutzfunktionen von
+# havora status meldet sie wie abgeschaltete Updates (WARN, Hinweis in Status
+# und Anmeldemeldung, mit der Änderung aus dem Verlauf der Antwortdatei)
+opening_switches:
+  - path: chat.federation.mode
+    values: [open]
+    message: >-
+      Matrix-Föderation offen (chat.federation.mode): Nutzer jedes
+      Matrix-Servers können Ihre Nutzer anschreiben und einladen, Ihre Nutzer
+      treten fremden Räumen bei, und Inhalte fremder Server landen auf diesem
+      Server
 status_checks:
   # Synapse, MAS, Element Web, LiveKit, lk-jwt-service (bin/status)
   - run: bin/status
