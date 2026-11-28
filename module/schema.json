@@ -32,6 +32,7 @@
           }
         },
         "federation": {
+          "description": "Föderation mit anderen Matrix-Servern (ADR 0008): off, allowlist (nur die genannten Server, dann ist allowlist Pflicht) oder open",
           "type": "object",
           "additionalProperties": false,
           "default": {},
