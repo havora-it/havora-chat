@@ -64,6 +64,21 @@ exposure:
     reason:
       de: Fremde Homeserver liefern Nachrichten ein (chat.federation.mode allowlist bzw. open).
       en: Other homeservers deliver messages (chat.federation.mode allowlist or open).
+# AD-Gruppen (ADR 0052, havora-core >= 0.165.0): legt havora-identity
+# (>= 0.55.0) an, Zugangsgruppen in OU=Groups,OU=Havora, Bots in
+# OU=Groups,OU=System,OU=Havora. Nutzer aus der Antwortdatei kommen einmalig
+# in die erste Gruppe aus chat.access.user_groups (wie bis 0.10.x der
+# Abgleich bin/ad-sync); wer herausgenommen wird, bleibt draußen
+directory:
+  groups:
+    - name: {config: chat.access.user_groups}
+      kind: access
+      description: "Havora: darf den Chat nutzen (havora-chat)"
+      initial_members: all_users
+    - name: {config: chat.access.bot_groups}
+      kind: technical
+      description: "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)"
+      initial_members: none
 oidc_clients:
   # MAS meldet sich bei Authelia an (vertraulich, PKCE). Der Pfad endet
   # mit der ULID des Anbieters in mas.yaml.j2 (upstream_oauth2)

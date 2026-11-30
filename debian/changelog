@@ -1,3 +1,18 @@
+havora-chat (0.11.0) unstable; urgency=medium
+
+  * AD-Gruppen per directory in module.yaml (ADR 0052 Schritt 6):
+    chat.access.user_groups (kind access, Startmitglieder einmalig alle
+    Nutzer der Antwortdatei) und chat.access.bot_groups (kind technical)
+    legt havora-identity an, in OU=Groups,OU=Havora bzw. im System-Zweig.
+  * bin/ad-sync legt keine Gruppen mehr an und nimmt niemanden mehr auf
+    (ensure_group, answer_users entfallen). Fehlt eine Gruppe, warnt er
+    mit Verweis auf havora-identity und sperrt niemanden.
+  * Bestand: Gruppen bleiben, wo sie sind; havora-identity übernimmt sie
+    mit ihrem Stand, ohne jemanden aufzunehmen.
+  * Depends: havora-core (>= 0.165.0), havora-identity (>= 0.55.0).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 30 Nov 2026 18:00:00 +0100
+
 havora-chat (0.10.1) unstable; urgency=medium
 
   * Schema: 1 Feld ohne description beschrieben (Feldreferenz im
