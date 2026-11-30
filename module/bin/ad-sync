@@ -27,9 +27,11 @@ Thorsten 2026-10-31):
   hineingezogen.
 - Anzeigename und Mail aus dem AD nachziehen (Profil in Synapse, Adresse in
   MAS), nur wenn sie abweichen.
-- Nutzer aus der Antwortdatei (users) einmalig in die erste Gruppe aus
-  chat.access.user_groups aufnehmen; nie wieder hinzufügen, wenn ein Admin
-  sie herausnimmt, und nie entfernen.
+- Die Gruppen aus chat.access legt havora-identity an (module.yaml:
+  directory, ADR 0052, ab 0.11.0), samt Startmitgliedern: Nutzer aus der
+  Antwortdatei (users) einmalig in die erste Gruppe aus
+  chat.access.user_groups. Der Abgleich legt keine Gruppe mehr an und nimmt
+  niemanden auf; fehlt eine Gruppe, warnt er und sperrt niemanden.
 - Bots der Module (module.yaml: chat_bot, havora-core >= 0.14.0): Konto
   @havora-bot-<modul> ohne AD-Konto, Token (90 Tage) als JSON beim
   Dienstnutzer des Moduls, nach 60 Tagen erneuert. Ablauf aller Bot-Tokens
@@ -90,10 +92,6 @@ TOKEN_FILE = "token.json"
 # Bots der Module: vorübergehende Fehler im selben Lauf wiederholen
 BOT_ATTEMPTS = 3
 BOT_RETRY_SECONDS = 30
-GROUP_DESCRIPTIONS = {
-    "user": "Havora: darf den Chat nutzen (havora-chat)",
-    "bot": "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)",
-}
 
 
 class SyncError(Exception):
@@ -197,16 +195,6 @@ class Directory:
         found = self.search(f"(&{GROUP}(sAMAccountName={ldap_escape(name)}))",
                             ["sAMAccountName", "description", "objectGUID"])
         return found[0] if found else None
-
-    def ensure_group(self, name, description):
-        """Gruppe anlegen, falls sie fehlt (leer, Sicherheitsgruppe in CN=Users). True: neu."""
-        if self.group(name):
-            return False
-        self.run("samba-tool", "group", "add", name, f"--description={description}")
-        return True
-
-    def add_member(self, group, name):
-        self.run("samba-tool", "group", "addmembers", group, name)
 
     def members(self, dn):
         """Kleingeschriebene sAMAccountName aller Nutzer der Gruppe, auch verschachtelt."""
@@ -382,7 +370,7 @@ class Sync:
         self.dry = dry_run
         self.result = {"created": [], "locked": [], "unlocked": [], "migrated": [], "conflicts": [],
                        "skipped": [], "warnings": [], "rooms": {}, "ended_sessions": 0, "profiles": [],
-                       "answer_users_added": [], "module_bots": {}, "bot_errors": [], "tokens": []}
+                       "module_bots": {}, "bot_errors": [], "tokens": []}
         # Sitzung des Systemkontos (Client- und Admin-API von Synapse), nur
         # für einen Lauf
         self._mx = None
@@ -399,11 +387,8 @@ class Sync:
 
     # AD: wer darf chatten
     def wanted(self, state=None):
+        # Die Gruppen legt havora-identity an (module.yaml: directory)
         groups = {"user": self.conf["user_groups"], "bot": self.conf.get("bot_groups", [])}
-        for kind, names in groups.items():
-            for name in names:
-                if not self.dry and self.ad.ensure_group(name, GROUP_DESCRIPTIONS[kind]):
-                    log(f"AD-Gruppe {name} angelegt (leer)")
         accounts = self.ad.accounts()
         if not accounts:
             raise SyncError("AD liefert keine Nutzerkonten, Abbruch ohne Änderungen")
@@ -415,7 +400,6 @@ class Sync:
                     missing.append(name)
                     continue
                 members[kind] |= self.ad.members(first(entry, "dn"))
-        self.answer_users(state if state is not None else {}, accounts, members["user"])
         wanted = {}
         for key, account in accounts.items():
             kind = "user" if key in members["user"] else "bot" if key in members["bot"] else None
@@ -424,36 +408,6 @@ class Sync:
         self.result["users"] = sum(1 for a in wanted.values() if a["kind"] == "user")
         self.result["bots"] = sum(1 for a in wanted.values() if a["kind"] == "bot")
         return accounts, wanted, missing
-
-    def answer_users(self, state, accounts, members):
-        """Nutzer aus der Antwortdatei einmalig in die erste Gruppe aus user_groups aufnehmen.
-
-        Je AD-Konto (Name und whenCreated) nur einmal: Nimmt ein Admin es
-        später heraus, bleibt es draußen. Entfernt wird nie. Fehlt das
-        AD-Konto noch, folgt die Aufnahme, sobald es da ist.
-        """
-        names = self.conf.get("answer_users") or []
-        target = self.conf["user_groups"][0]
-        if not names or self.ad.group(target) is None:
-            return
-        done = set(state.get("answer_users_added", []))
-        for name in names:
-            account = accounts.get(name.lower())
-            if account is None:
-                continue
-            subj = subject(account)
-            if subj in done:
-                continue
-            if name.lower() not in members:
-                if self.act(f"AD-Konto {account['name']} aus der Antwortdatei (users) in {target} aufgenommen "
-                            "(einmalig; nimmt ein Admin es heraus, bleibt es draußen)"):
-                    self.ad.add_member(target, account["name"])
-                members.add(name.lower())
-                self.result["answer_users_added"].append(account["name"])
-            if not self.dry:
-                done.add(subj)
-        if not self.dry:
-            state["answer_users_added"] = sorted(done)
 
     def reason(self, link_subject, accounts):
         name = link_subject.split(":", 1)[0]
@@ -554,7 +508,8 @@ class Sync:
 
         # Nicht (mehr) erlaubt: sperren und Sitzungen beenden
         if missing:
-            self.warn("AD-Gruppen fehlen (" + ", ".join(missing) + "): niemand wird gesperrt, bis sie wieder da sind")
+            self.warn("AD-Gruppen fehlen (" + ", ".join(missing) + "; legt havora-identity an, havora status: "
+                      "Verzeichnis): niemand wird gesperrt, bis sie wieder da sind")
         for subj, uid in sorted(linked.items(), key=lambda x: x[0]):
             if subj in wanted or not uid or uid not in users or missing:
                 continue

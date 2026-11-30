@@ -165,7 +165,7 @@ echo "== Zugang nur über AD-Gruppen"
 # Timer anhalten: Die ersten Anmeldungen sollen das Konto über die Vorlage
 # von MAS anlegen, nicht der Abgleich vorab
 sut "systemctl stop havora-chat-sync.timer"
-check "Abgleich legt havora-chat-users und havora-chat-bots an" sut "havora-chat sync && samba-tool group show havora-chat-users >/dev/null && samba-tool group show havora-chat-bots >/dev/null"
+check "havora-identity legt havora-chat-users (OU=Groups,OU=Havora) und havora-chat-bots (System) an" sut "samba-tool group show havora-chat-users | grep -q '^dn: CN=havora-chat-users,OU=Groups,OU=Havora,' && samba-tool group show havora-chat-bots | grep -q '^dn: CN=havora-chat-bots,OU=Groups,OU=System,OU=Havora,'"
 check "Nicht-Mitglied e2e-nora (AD-Konto mit TOTP)" loc aduser e2e-nora
 check "e2e-nora: Authelia verweigert den Chat (access_denied)" ext denied e2e-nora
 check "e2e-bert vor der Aufnahme in die Gruppe: verweigert" ext denied e2e-bert
@@ -254,11 +254,12 @@ check "Neues e2e-bert: Anmeldung scheitert an MAS, sieht die alten Räume nie" e
 check "Neues AD-Konto wieder gelöscht: kein Konflikt mehr" sh -c "ssh $ssh_opts root@$ip 'samba-tool user delete e2e-bert' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konflikte 0'\""
 
 echo "== Nutzer aus der Antwortdatei (users: admin.test)"
-check "AD-Konto admin.test angelegt (wie es havora-identity künftig tut)" sut "samba-tool user add admin.test --random-password --given-name=Admin --surname=Test >/dev/null"
-check "Abgleich nimmt admin.test in havora-chat-users auf und legt das Konto an" cc sync "'AD-Konto admin.test aus der Antwortdatei (users) in havora-chat-users aufgenommen'"
-check "admin.test Mitglied, @admin.test vorab angelegt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group listmembers havora-chat-users | grep -qx admin.test && grep -q \"Konto @admin.test für AD-Konto admin.test vorab angelegt\" /tmp/sync.log'"
+# Startmitglieder setzt havora-identity (directory, ADR 0052), nicht der Abgleich
+check "AD-Konto admin.test vorhanden (havora-identity, users)" sut "samba-tool user show admin.test >/dev/null 2>&1 || samba-tool user add admin.test --random-password --given-name=Admin --surname=Test >/dev/null"
+check "havora-identity nimmt admin.test in havora-chat-users auf" sut "systemctl start havora-identity-directory.service && samba-tool group listmembers havora-chat-users | grep -qx admin.test"
+check "Abgleich legt @admin.test vorab an" cc sync "'Konto @admin.test für AD-Konto admin.test vorab angelegt'"
 check "Admin nimmt admin.test heraus: Abgleich sperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-chat-users admin.test' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @admin.test: nicht mehr in'\""
-check "admin.test bleibt draußen (nicht wieder aufgenommen)" sh -c "ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync-not 'aus der Antwortdatei'\" && ssh $ssh_opts root@$ip '! samba-tool group listmembers havora-chat-users | grep -qx admin.test'"
+check "admin.test bleibt draußen (nicht wieder aufgenommen)" sut "systemctl start havora-identity-directory.service && ! samba-tool group listmembers havora-chat-users | grep -qx admin.test"
 
 echo "== pgvector"
 check "Datenbank vectortest mit vector, Rolle ohne Superuser nutzt sie" cc vector

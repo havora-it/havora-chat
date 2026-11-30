@@ -105,17 +105,17 @@ bleiben Räume, mit Warnung): Name aus der Beschreibung der Gruppe,
 Mitglieder mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird
 entfernt.
 .IP \(bu 2
-Fehlende Gruppen aus \fBchat.access\fR legt er leer im AD an.
-.IP \(bu 2
 Anzeigename und Mail aus dem AD nachziehen, nur wenn sie abweichen.
-.IP \(bu 2
-Nutzer aus der Antwortdatei (\fBusers\fR) einmalig in die erste Gruppe aus
-\fBchat.access.user_groups\fR aufnehmen; nimmt ein Admin sie heraus,
-bleiben sie draußen.
 .IP \(bu 2
 Bots der Module (\fBchat_bot\fR in module.yaml): Konto
 \fB@havora-bot-\fR\fImodul\fR, Token (90 Tage) in
 \fI/srv/hv/<modul>/chat-bot/token.json\fR, nach 60 Tagen erneuert.
+.PP
+Die Gruppen aus \fBchat.access\fR legt \fBhavora-identity\fR an
+(ADR 0052), Zugangsgruppen in \fBOU=Groups,OU=Havora\fR. Nutzer aus der
+Antwortdatei (\fBusers\fR) kommen dabei einmalig in die erste Gruppe aus
+\fBchat.access.user_groups\fR; nimmt ein Admin sie heraus, bleiben sie
+draußen. Fehlt eine Gruppe, warnt der Abgleich und sperrt niemanden.
 .PP
 \fB\-\-dry\-run\fR zeigt die Änderungen an Konten, ohne sie auszuführen
 (ohne Räume, Anzeigenamen, Mail und Bots der Module).

@@ -26,7 +26,7 @@ Stand 0.3.1:
 | OIDC-Client `matrix` bei Authelia (vertraulich, PKCE, 2FA, nur `chat.access.user_groups`, Scope `havora_ad`) | Konfiguration von havora-identity |
 | Abgleich mit dem AD: Einstellungen und Secret des Admin-Clients bei MAS (0600 root) | `/etc/havora/chat-sync.json` |
 | Timer des Abgleichs (alle 15 min, erster Lauf 2 min nach `apply`), Ergebnis | `havora-chat-sync.timer`, `/var/lib/havora-chat/sync.json` |
-| AD-Gruppen `havora-chat-users`, `havora-chat-bots` (leer, falls sie fehlen) | Samba AD (`CN=Users`) |
+| AD-Gruppen `havora-chat-users`, `havora-chat-bots` (ab 0.11.0 angelegt von havora-identity, `directory` in `module.yaml`, ADR 0052) | Samba AD: `OU=Groups,OU=Havora` bzw. Bots in `OU=Groups,OU=System,OU=Havora`; bestehende Gruppen bleiben, wo sie sind |
 | Routen bei havora-proxy | `/etc/havora/proxy.d/chat.caddy`, `/etc/havora/proxy.d/apex/chat.caddy` |
 | Firewall: UDP 7882, TCP 7881 über exposure (`30-exposure.nft` von havora-core); das alte Snippet bleibt leer | `/etc/havora/firewall.d/50-chat.nft` |
 | Quadlets | `/etc/containers/systemd/users/<UID>/havora-chat-{synapse,mas,element-web,livekit,lk-jwt}.container` |
@@ -126,8 +126,8 @@ Entscheidungen Thorsten 2026-10-31. Das AD ist die einzige Quelle; nicht jedes A
 - **Entsperren:** wieder aktiv bzw. wieder in der Gruppe; nur Konten, die der Abgleich selbst gesperrt hat (eine Sperre durch den Admin in MAS bleibt). Danach meldet sich der Nutzer neu an.
 - **Vorab anlegen:** Mitglieder ohne Matrix-Konto bekommen es sofort (Name, Anzeigename, Mail aus dem AD, Verknüpfung mit dem Subject). Kollegen finden sie, Räume aus AD-Gruppen nehmen sie auf, und die erste Anmeldung landet im selben Konto.
 - **Anzeigename und Mail** (ab 0.3.1): MAS übernimmt sie nur beim Anlegen. Der Abgleich zieht Änderungen im AD nach (`displayName`, sonst der Nutzername; `mail`): den Anzeigenamen im Profil von Synapse (Client-API mit dem Systemkonto als Admin, auch in den Räumen), die Mail in MAS (Admin-API, MAS gibt sie an Synapse weiter). Nur wenn sie abweichen, mit Eintrag im Journal; fehlt `mail` im AD, wird die Adresse in Matrix entfernt. Gesperrte Konten bleiben, wie sie sind.
-- **Nutzer aus der Antwortdatei** (ab 0.3.1): Wer unter `users` steht, kommt einmalig in die erste Gruppe aus `chat.access.user_groups` (Standard `havora-chat-users`), sobald es sein AD-Konto gibt. Nur hinzufügen, nie entfernen: Der Abgleich merkt sich je AD-Konto (Name und `whenCreated`), dass er es aufgenommen hat (`/var/lib/havora-chat/sync.json`). Nimmt ein Admin den Nutzer im AD heraus, bleibt er draußen; ein gelöschtes und gleichnamig neu angelegtes Konto gilt als neu. Wer schon Mitglied ist (auch verschachtelt), wird nur vermerkt. Die AD-Konten selbst legt havora-identity derzeit noch nicht aus `users` an (Stand 0.10.0); bis dahin legt sie der Admin an.
-- **Schutz:** Liefert das AD keine Konten oder fehlt eine Gruppe aus `chat.access`, sperrt der Abgleich niemanden. Ungültige Matrix-Namen (Umlaute, nur Ziffern) überspringt er mit Warnung.
+- **Nutzer aus der Antwortdatei** (ab 0.3.1, seit 0.11.0 über havora-identity): Wer unter `users` steht, kommt einmalig in die erste Gruppe aus `chat.access.user_groups` (Standard `havora-chat-users`), sobald es sein AD-Konto gibt (`initial_members: all_users` in `module.yaml`, ADR 0052). Nur hinzufügen, nie entfernen: havora-identity merkt sich je Gruppe und AD-Konto (Name und `whenCreated`), dass es aufgenommen wurde. Nimmt ein Admin den Nutzer im AD heraus, bleibt er draußen; ein gelöschtes und gleichnamig neu angelegtes Konto gilt als neu. Bestehende Gruppen (vor 0.11.0 vom Abgleich angelegt) übernimmt havora-identity mit ihrem Stand, ohne jemanden aufzunehmen.
+- **Schutz:** Liefert das AD keine Konten oder fehlt eine Gruppe aus `chat.access`, sperrt der Abgleich niemanden. Fehlende Gruppen legt er seit 0.11.0 nicht mehr selbst an, sondern havora-identity (Warnung im Protokoll, `havora status`: Verzeichnis). Ungültige Matrix-Namen (Umlaute, nur Ziffern) überspringt er mit Warnung.
 
 **Systemkonto** `@havora-system`: in MAS für SSO-Namen gesperrt, Admin für die Admin-API von Synapse; der Abgleich holt sich je Lauf ein Token (30 min) für Räume und Anzeigenamen und widerruft es am Ende.
 
@@ -226,7 +226,6 @@ Chat und Datenbank zusammen etwa 0,4–0,5 GB bei zwei Nutzern; mit Föderation 
 
 - **lk-jwt-service als Application Service** (MSC4195/MSC4502/MSC4512): prüft die Raummitgliedschaft und übernimmt verzögerte Abmeldungen; braucht experimentelle Schalter in Synapse. Bis dahin der eigenständige Modus: Jeder Nutzer dieses Servers bekommt ein Token für einen beliebigen Raumnamen.
 - **Gleichnamige Konten:** Der Name bleibt beim alten Konto, die Anmeldung des neuen scheitert mit Hinweis in `havora status`. Lösung offen: Localpart mit Zusatz (z. B. `@name-2`), Namen nach Löschen des alten Kontos freigeben (Matrix gibt Namen nie frei) oder Hinweis lassen.
-- **Nutzer aus der Antwortdatei im AD anlegen:** havora-identity legt die Konten aus `users` noch nicht an; havora-chat nimmt sie auf, sobald es sie gibt.
 - Bots der Module: Noch kein Modul fordert einen an; erster Nutzer offen (z. B. Benachrichtigungen von havora-cloud oder havora-antivirus).
 - **2FA bei Authelia** hängt am Nutzernamen; havora-identity ≥ 0.9.0 setzt TOTP und WebAuthn eines gelöschten bzw. gleichnamig neu angelegten Kontos zurück (`mfa-guard`, alle 5 min; im E2E geprüft).
 - `synapse_auto_compressor` als Timer und Aufräumen alter Medien (ADR 0008), Messung mit `mode: open` (M4).

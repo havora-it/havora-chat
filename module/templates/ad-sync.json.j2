@@ -1,6 +1,6 @@
 {#- Abgleich mit dem AD (bin/ad-sync, havora-chat-sync.service, als root).
     Enthält das Secret des Admin-Clients bei MAS (0600 root).
-    answer_users: Nutzer aus der Antwortdatei, einmalig in user_groups[0];
+    Gruppen und Startmitglieder legt havora-identity an (module.yaml: directory);
     module_bots: Bots der Module (module.yaml: chat_bot, havora-core >= 0.14.0). -#}
 {%- set realm = config.identity.realm | lower -%}
 {{ {
@@ -11,7 +11,6 @@
   "user_groups": config.chat.access.user_groups,
   "bot_groups": config.chat.access.bot_groups,
   "rooms": config.chat.rooms,
-  "answer_users": config.users | map(attribute='username') | list,
   "module_bots": chat_bots,
   "system_user": "havora-system",
   "provider_id": "01K8HAVRA0CHAT0AVTHEN00000",

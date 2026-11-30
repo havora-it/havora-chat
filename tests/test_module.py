@@ -237,7 +237,7 @@ def test_mas_admin_api_and_client():
     assert sync["user_groups"] == ["havora-chat-users", "Geschäftsführung"]
     assert sync["mas_admin"] == "http://127.0.0.1:8087" and sync["matrix_url"] == "https://matrix.muster.de"
     assert sync["rooms"]["group_prefix"] == "room-"
-    assert sync["answer_users"] == ["anna.muster", "ben.beispiel"]
+    assert "answer_users" not in sync
     assert sync["module_bots"] == CHAT_BOTS
 
 

@@ -51,9 +51,6 @@ class FakeAD:
         for g in groups:
             self.groups.setdefault(g, {"members": set(), "description": "", "guid": f"g-{g}"})["members"].add(name.lower())
 
-    def add_member(self, group, name):
-        self.groups[group]["members"].add(name.lower())
-
     def delete(self, name):
         del self.accounts_[name.lower()]
         for g in self.groups.values():
@@ -65,12 +62,6 @@ class FakeAD:
 
     def group(self, name):
         return {"dn": [f"CN={name},CN=Users,DC=ad"]} if name in self.groups else None
-
-    def ensure_group(self, name, description):
-        if name in self.groups:
-            return False
-        self.groups[name] = {"members": set(), "description": description, "guid": f"g-{name}"}
-        return True
 
     def members(self, dn):
         name = dn.split(",")[0][3:]
@@ -260,6 +251,9 @@ def world():
     directory, server = FakeAD(), FakeServer()
     # Wie im echten AD: es gibt immer Konten (Administrator, Dienstkonten)
     directory.add("Administrator")
+    # Die Gruppen aus chat.access legt havora-identity an (module.yaml: directory)
+    for name in ("havora-chat-users", "havora-chat-bots"):
+        directory.groups[name] = {"members": set(), "description": "", "guid": f"g-{name}"}
 
     def run(**kw):
         mas = ad.Mas(CONF, transport=server)
@@ -273,13 +267,13 @@ def subject_of(directory, name):
 
 # --- Zugang und Konten ---------------------------------------------------------------
 
-def test_creates_groups_and_accounts_only_for_members(world):
+def test_creates_accounts_only_for_members(world):
     directory, server, run = world
     directory.add("Anna", groups=["havora-chat-users"], mail="anna@muster.de")
     directory.add("praktikant")
     directory.add("notify", groups=["havora-chat-bots"])
     result = run()
-    assert result["ok"] and "havora-chat-users" in directory.groups and "havora-chat-bots" in directory.groups
+    assert result["ok"]
     # havora-system: Systemkonto (Profile, Räume), kein AD-Konto
     names = sorted(u["username"] for u in server.users.values())
     assert names == ["anna", "havora-system", "notify"], "kein Konto für Nicht-Mitglieder"
@@ -357,7 +351,6 @@ def test_missing_group_prevents_locks(world):
     run()
     original = directory.group
     directory.group = lambda name: None if name == "havora-chat-users" else original(name)
-    directory.ensure_group = lambda name, description: False
     result = run()
     assert result["locked"] == [] and any("AD-Gruppen fehlen" in w for w in result["warnings"])
 
@@ -572,38 +565,18 @@ def test_profile_of_locked_account_untouched(world):
     assert server.profiles["@bert:muster.de"] == "Bert"
 
 
-def test_answer_users_added_once_never_again(world):
+def test_creates_no_groups_and_adds_no_members(world):
+    """Gruppen und Startmitglieder kommen von havora-identity (ADR 0052), nicht vom Abgleich."""
     directory, server, run = world
-    conf = dict(CONF, answer_users=["anna.muster", "ben.beispiel"])
+    del directory.groups["havora-chat-bots"]
     directory.add("anna.muster")
-    directory.add("carl")
-
-    def sync():
-        mas = ad.Mas(conf, transport=server)
-        return ad.sync(conf, directory, mas, lambda t: ad.Synapse(conf, t, transport=server))
-    result = sync()
-    assert result["answer_users_added"] == ["anna.muster"]
-    assert directory.groups["havora-chat-users"]["members"] == {"anna.muster"}
-    assert "anna.muster" in result["created"], "gleich im selben Lauf ein Konto"
-    # Admin nimmt anna heraus: bleibt draußen (gesperrt), wird nicht wieder aufgenommen
-    directory.groups["havora-chat-users"]["members"].discard("anna.muster")
-    result = sync()
-    assert result["answer_users_added"] == [] and result["locked"] == ["anna.muster"]
-    # ben kommt später ins AD: dann aufgenommen
-    directory.add("ben.beispiel")
-    assert sync()["answer_users_added"] == ["ben.beispiel"]
-    # Schon Mitglied (z. B. verschachtelt): nur vermerkt, nichts geändert
-    state = json.loads(ad.STATE.read_text())
-    assert len(state["answer_users_added"]) == 2
-
-
-def test_answer_users_dry_run_records_nothing(world):
-    directory, server, run = world
-    conf = dict(CONF, answer_users=["anna"])
-    directory.add("anna")
-    directory.groups["havora-chat-users"] = {"members": set(), "description": "", "guid": "g"}
-    result = ad.sync(conf, directory, ad.Mas(conf, transport=server), dry_run=True)
-    assert result["answer_users_added"] == ["anna"] and directory.groups["havora-chat-users"]["members"] == set()
+    calls = []
+    directory.run = lambda *args, **kw: calls.append(args)
+    result = run()
+    assert "havora-chat-bots" not in directory.groups and calls == []
+    assert directory.groups["havora-chat-users"]["members"] == set()
+    assert "answer_users_added" not in result and result["created"] == []
+    assert any("AD-Gruppen fehlen (havora-chat-bots; legt havora-identity an" in w for w in result["warnings"])
 
 
 def test_bot_prefix_reserved(world):
