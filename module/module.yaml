@@ -79,6 +79,10 @@ directory:
       kind: technical
       description: "Havora: Bots und Dienstkonten im Chat, nur per Token (havora-chat bot token)"
       initial_members: none
+  # Nach havora-identity directory migrate neu starten (ADR 0052, havora-core
+  # >= 0.167.0): Abgleich sucht ab der Wurzel, läuft aber gleich mit
+  refresh:
+    - unit: havora-chat-sync.service
 oidc_clients:
   # MAS meldet sich bei Authelia an (vertraulich, PKCE). Der Pfad endet
   # mit der ULID des Anbieters in mas.yaml.j2 (upstream_oauth2)
