@@ -9,7 +9,7 @@ Stand 0.3.1:
 - **Erreichbarkeit (ADR 0042, ab 0.8.0):** `exposure` statt `hostnames`. `chat.clients` (`matrix`, `chat`, `account`, `call`, LiveKit 7881/tcp und 7882/udp; `needs` `identity.sso`, `turn.turn`) ist `optional`, Standard **intern**: Chat und Anrufe nur im Büro bzw. über VPN, keine Push-Benachrichtigung von außen. Öffentlich mit `havora exposure set chat.clients public`. `chat.federation` (`matrix`) ist `required`, solange `chat.federation.mode` nicht `off` ist: Dann ist `matrix` öffentlich, `chat`, `account` und `call` folgen weiter `chat.clients`. Die Ports trägt havora-core in `30-exposure.nft` ein; `50-chat.nft` bleibt leer. `/_synapse/admin` und `/_synapse/mas` sind immer intern (`import havora-only-internal`, havora-proxy ≥ 0.24.0).
 - Matrix-Adressen `@name:<domain>`; Adressen `matrix.<domain>` (Synapse), `chat.<domain>` (Element Web), `account.<domain>` (MAS: Anmeldung, Konto, Geräte), `call.<domain>` (Anrufe), alle mit `domain.hostnames` übersteuerbar. `.well-known/matrix/*` unter der Hauptdomain (havora-proxy ≥ 0.5.0).
 - Anmeldung nur per SSO: Element → MAS → Authelia (havora-identity, 2FA Pflicht). Matrix kennt keine Passwörter; Konten entstehen aus dem AD (Nutzername, Anzeigename, Mail), ohne Rückfrage.
-- **Zugang nur über AD-Gruppen** (ab 0.2.0): Chatten darf nur, wer in `chat.access.user_groups` ist (Standard `havora-chat-users`, auch verschachtelt); Bots bzw. Dienstkonten in `chat.access.bot_groups` (Standard `havora-chat-bots`) nur per Token. Jedes Matrix-Konto hängt an genau einem AD-Konto; ein neues Konto mit altem Namen bekommt nie die alten Chats. Ein Abgleich alle 15 min sperrt und entsperrt Konten nach dem AD, legt sie vorab an und macht AD-Gruppen `havora-room-*` zu Räumen (Abschnitt „Zugang, Lebenszyklus, Räume, Bots“).
+- **Zugang nur über AD-Gruppen** (ab 0.2.0): Chatten darf nur, wer in `chat.access.user_groups` ist (Standard `havora-chat-users`, auch verschachtelt); Bots bzw. Dienstkonten in `chat.access.bot_groups` (Standard `havora-chat-bots`) nur per Token. Jedes Matrix-Konto hängt an genau einem AD-Konto; ein neues Konto mit altem Namen bekommt nie die alten Chats. Ein Abgleich alle 15 min sperrt und entsperrt Konten nach dem AD, legt sie vorab an, macht AD-Gruppen `room-*` zu Räumen und pflegt den Firmenraum „Alle“ und den Space der Firma (Abschnitt „Zugang, Lebenszyklus, Räume, Bots“).
 - Datenbanken `synapse` und `mas` im gemeinsamen PostgreSQL von havora-db (module.yaml `databases`, havora-core ≥ 0.12.1).
 - Föderation nach `chat.federation.mode`, Standard `off`.
 
@@ -75,7 +75,9 @@ chat:
   rooms:
     enabled: true
     group_prefix: room-          # AD-Gruppen mit diesem Präfix werden Räume (bis 0.4.0: havora-room-)
-    encrypted: true              # neue Räume Ende-zu-Ende-verschlüsselt
+    encrypted: true              # neue Räume Ende-zu-Ende-verschlüsselt (auch „Alle“)
+    everyone: {enabled: true, name: Alle}   # Firmenraum für alle mit Chat-Zugang (ab 0.13.0)
+    space: {enabled: true}       # Space der Firma, Name customer.name bzw. space.name (ab 0.13.0)
   federation:
     mode: off                    # off (Standard) | allowlist | open
     allowlist: [partner.de]      # nur mit allowlist
@@ -132,6 +134,16 @@ Entscheidungen Thorsten 2026-10-31. Das AD ist die einzige Quelle; nicht jedes A
 **Systemkonto** `@havora-system`: in MAS für SSO-Namen gesperrt, Admin für die Admin-API von Synapse; der Abgleich holt sich je Lauf ein Token (30 min) für Räume und Anzeigenamen und widerruft es am Ende.
 
 **Räume aus AD-Gruppen** (`chat.rooms`): Jede Gruppe `room-…` wird ein Raum des Systemkontos. Name aus der Beschreibung der Gruppe (sonst der Name ohne Präfix), Kennzeichen `org.havora.ad_group` mit der objectGUID der Gruppe (Umbenennen der Gruppe behält den Raum). Privat, nur auf Einladung, verschlüsselt (`chat.rooms.encrypted`), Verlauf für Mitglieder; Einladen, Entfernen und Raumeinstellungen nur mit Stufe 100 (Systemkonto), Anrufe für alle. Mitglieder der Gruppe (auch verschachtelt) mit Matrix-Konto kommen direkt hinein (Admin-API `join`, keine Einladung); wer die Gruppe verlässt, wird entfernt. Wer selbst geht, wird nicht wieder hineingezogen. Gesperrte Konten bleiben Mitglied. Eine gelöschte Gruppe lässt den Raum unverändert (Warnung im Protokoll).
+
+**Firmenraum „Alle“** (`chat.rooms.everyone`, ab 0.13.0, standardmäßig an): ein Raum wie die aus AD-Gruppen (privat, verschlüsselt nach `chat.rooms.encrypted`, Einstellungen nur Systemkonto, Anrufe für alle), Kennzeichen `org.havora.ad_group` mit `guid: havora:everyone`. Mitglieder sind alle Mitglieder von `chat.access.user_groups` (auch verschachtelt) mit Matrix-Konto, Bots nicht. Wer neu Chat-Zugang bekommt, kommt beim nächsten Abgleich hinein; wer aus den Gruppen fällt, wird entfernt (deaktivierte Konten bleiben wie in anderen Räumen Mitglied, sind aber gesperrt). Wer selbst geht, bleibt draußen. Fehlt eine Gruppe aus `chat.access.user_groups`, wird der Raum in diesem Lauf nicht abgeglichen (Warnung), damit niemand hinausfliegt. Der Name kommt aus `chat.rooms.everyone.name` (Vorgabe „Alle“) und wird beim Ändern nachgezogen.
+
+*Entscheidung:* direkt im Abgleich über die Mitglieder von `chat.access.user_groups`, keine automatisch angelegte AD-Gruppe `room-alle`. Eine solche Gruppe bräuchte neue Mechanik in havora-identity (Gruppe als Mitglied einer Gruppe, `directory` kennt nur Startmitglieder `all_users`/`none`), könnte im AD auseinanderlaufen (jemand nimmt `havora-chat-users` heraus, und „Alle“ ist nicht mehr alle) und wäre eine zweite Quelle für dieselbe Aussage. So bleibt `chat.access.user_groups` die einzige Quelle; der Raum ist nur eine weitere Gruppe im vorhandenen Abgleich.
+
+**Abschalten** (`chat.rooms.everyone.enabled: false`): Der Raum wird nicht gelöscht. Er bleibt mit Verlauf und Mitgliedern, wird aber nicht mehr abgeglichen (niemand kommt dazu, niemand wird entfernt) und aus dem Space gelöst. Wieder einschalten nimmt denselben Raum. `chat.rooms.enabled: false` schaltet alle verwalteten Räume ab (AD-Gruppen, „Alle“, Space), ebenfalls ohne zu löschen.
+
+**Space der Firma** (`chat.rooms.space`, ab 0.13.0, standardmäßig an): ein Matrix-Space (`m.space`) des Systemkontos, nicht verschlüsselt (enthält keine Nachrichten), Name aus `chat.rooms.space.name`, sonst `customer.name` (wie MAS und Authelia). Alle verwalteten Räume (Firmenraum und Räume aus AD-Gruppen) hängen als `m.space.child` mit `via: [<domain.primary>]` und `suggested: true` darin, „Alle“ zuerst (`order: "0"`). Mitglieder wie „Alle“: alle mit Chat-Zugang. Räume, die nicht mehr verwaltet werden (AD-Gruppe gelöscht, „Alle“ abgeschaltet), löst der Abgleich aus dem Space; die Räume selbst bleiben. Nachrichten, Kinder und Einstellungen nur Stufe 100 (Systemkonto). Abschalten (`chat.rooms.space.enabled: false`) lässt den Space stehen, wie er ist. In Element erscheint er links in der Leiste; neue Nutzer sehen so sofort alle Räume der Firma.
+
+**Bestand:** Bestehende Server bekommen „Alle“ und den Space mit dem Update automatisch (Vorgabe im Modul), beim ersten Abgleich nach `havora apply`.
 
 **Präfix `room-` statt `havora-room-`** (ab 0.5.0, Entscheidung Thorsten 2026-11-02): `havora-` ist für Havoras technische Namen reserviert, SAMADCON legt solche Gruppen nicht mehr an. Bestehende Gruppen `havora-room-…` bleiben Räume: Der Abgleich liest das alte Präfix zusätzlich zum eingestellten und warnt je Gruppe im Journal (`WARNUNG AD-Gruppe havora-room-x: altes Präfix …`). Umbenennen (`samba-tool group rename havora-room-x --samaccountname=room-x --force-new-cn=room-x` bzw. RSAT) behält den Raum samt Verlauf, denn er hängt an der objectGUID der Gruppe. Bewusst keine automatische Umbenennung: Die Gruppen gehören dem Kunden (Skripte, Dokumentation, Rechte können den Namen nennen), und Lesen ist gefahrlos und jederzeit umkehrbar. Wer `group_prefix: havora-room-` in der Antwortdatei setzt, bekommt nur dieses Präfix, ohne Warnung.
 
@@ -195,6 +207,7 @@ Aufbau wie havora-cloud (Pebble, Knot, Namespace `extern` mit 192.0.2.7 als öff
 - Konto vorab angelegt, SSO landet darin.
 - Raum aus `room-projekt`: anlegen, hinzufügen, entfernen, wieder hinzufügen.
 - Altbestand `havora-room-alt`: weiter abgeglichen mit Warnung; nach dem Umbenennen in `room-alt` derselbe Raum ohne Warnung.
+- Ab 0.13.0 (`run-e2e.sh`, Abschnitt „Firmenraum „Alle“ und Firmen-Space“): e2e-anna und e2e-carl in „Alle“ (verschlüsselt), Space „E2E Chat“ mit „Alle“, „Projekt Alpha“ und „Altbestand“; e2e-dora bekommt Chat-Zugang (in „Alle“) und verliert ihn (entfernt); `room-projekt` gelöscht: aus dem Space gelöst, Raum bleibt.
 - Bot-Token: Anmeldung, Nachricht; deaktiviert, dann ungültig.
 - Deaktivieren bzw. Gruppe verlassen: gesperrt, Sitzungen weg, Token ungültig. Aktivieren: entsperrt, SSO.
 - Löschen und gleichnamig neu anlegen:

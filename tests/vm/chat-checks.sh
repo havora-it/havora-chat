@@ -69,8 +69,9 @@ locked)
 	expect "$3|t" "$(sql mas "select locked_at is not null, deactivated_at is null from users where username = '$2'")" "@$2 gesperrt|nicht deaktiviert"
 	;;
 member)
-	# member <nutzer> <join|leave>: in Synapse im Raum Projekt Alpha
-	expect "$3" "$(sql synapse "select m.membership from local_current_membership m join room_stats_state s on s.room_id = m.room_id where s.name = 'Projekt Alpha' and m.user_id = '@$2:$domain'")" "@$2 im Raum Projekt Alpha"
+	# member <nutzer> <join|leave> [raum]: in Synapse im Raum (Standard Projekt Alpha)
+	room=${4:-Projekt Alpha}
+	expect "$3" "$(sql synapse "select m.membership from local_current_membership m join room_stats_state s on s.room_id = m.room_id where s.name = '$room' and m.user_id = '@$2:$domain'")" "@$2 im Raum $room"
 	;;
 conflict)
 	# Altes Konto bleibt gesperrt mit einer einzigen Verknüpfung (alt)

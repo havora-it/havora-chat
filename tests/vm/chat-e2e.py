@@ -569,6 +569,36 @@ def step_rooms(user, name, expect):
         print(f"OK {user}: nicht (mehr) im Raum „{name}“")
 
 
+def step_space(user, name, present, absent=""):
+    """Space name (m.space, nicht verschlüsselt) unter den Räumen von user; Räume present (Komma-Liste) hängen
+    darin, absent nicht. Namen der Kinder nur aus Räumen, in denen user Mitglied ist."""
+    mx = f"https://{host('matrix')}/_matrix/client/v3"
+    b = matrix(token(user))
+    names, spaces = {}, []
+    for room in b.json("GET", f"{mx}/joined_rooms")["joined_rooms"]:
+        r = urllib.parse.quote(room)
+        status, _, data = b.request("GET", f"{mx}/rooms/{r}/state/m.room.name/")
+        names[room] = json.loads(data).get("name") if status == 200 else None
+        if b.json("GET", f"{mx}/rooms/{r}/state/m.room.create/").get("type") == "m.space":
+            spaces.append(room)
+    found = [s for s in spaces if names[s] == name]
+    if not found:
+        fail(f"{user}: Space „{name}“ fehlt; Spaces: {[names[s] for s in spaces]}")
+    space = found[0]
+    q = urllib.parse.quote(space)
+    if b.request("GET", f"{mx}/rooms/{q}/state/m.room.encryption/")[0] == 200:
+        fail(f"Space {space} ist verschlüsselt")
+    state = b.json("GET", f"{mx}/rooms/{q}/state")
+    children = {names.get(e["state_key"]) for e in state
+                if e.get("type") == "m.space.child" and e.get("content", {}).get("via")}
+    want = {n for n in present.split(",") if n}
+    gone = {n for n in absent.split(",") if n}
+    if not want <= children or gone & children:
+        fail(f"Space „{name}“: Kinder {sorted(children, key=str)}, erwartet {sorted(want)}, nicht {sorted(gone)}")
+    print(f"OK {user}: Space „{name}“ ({space}), nicht verschlüsselt, Räume {sorted(want)}"
+          + (f", ohne {sorted(gone)}" if gone else ""))
+
+
 def step_bot(token_file):
     """Token aus havora-chat bot token bzw. token.json eines Modul-Bots: whoami, Raum anlegen, Nachricht senden."""
     t = Path(token_file).read_text().strip()
@@ -598,7 +628,7 @@ def main():
     steps = {"element": step_element, "login": step_login, "profile": step_profile, "chat": step_chat,
              "federation-off": step_federation_off, "federation": step_federation, "call": step_call,
              "tcp": step_tcp, "aduser": step_aduser, "denied": step_denied, "login-conflict": step_login_conflict, "mfa-reset": step_mfa_reset,
-             "whoami": step_whoami, "rooms": step_rooms, "bot": step_bot, "bot-invalid": step_bot_invalid}
+             "whoami": step_whoami, "rooms": step_rooms, "space": step_space, "bot": step_bot, "bot-invalid": step_bot_invalid}
     if step not in steps:
         fail(f"unbekannter Schritt {step}")
     steps[step](*args)

@@ -1,3 +1,27 @@
+havora-chat (0.13.0) unstable; urgency=medium
+
+  * Firmenraum „Alle“ (chat.rooms.everyone, Standard an, Name Standard
+    „Alle“): Alle Mitglieder von chat.access.user_groups (ohne Bots) kommen
+    beim Abgleich hinein, wer den Chat-Zugang verliert, wird entfernt.
+    Verschlüsselt nach chat.rooms.encrypted. Direkt im Abgleich, keine
+    zusätzliche AD-Gruppe (README). Abschalten löscht den Raum nicht: Er
+    bleibt mit Verlauf und Mitgliedern und wird nur nicht mehr abgeglichen.
+  * Space der Firma (chat.rooms.space, Standard an): Matrix-Space mit dem
+    Namen aus customer.name (übersteuerbar mit chat.rooms.space.name),
+    nicht verschlüsselt. Alle verwalteten Räume hängen darin (m.space.child,
+    suggested, via), alle Chat-Nutzer sind Mitglied; nicht mehr verwaltete
+    Räume löst der Abgleich aus dem Space.
+  * chat.rooms.enabled: false schaltet alle verwalteten Räume ab (auch
+    „Alle“ und Space), ohne etwas zu löschen.
+  * Bestand: Bestehende Server bekommen „Alle“ und den Space mit diesem
+    Update automatisch (Vorgabe im Modul), beim ersten Abgleich nach
+    havora apply. Abwählen mit chat.rooms.everyone.enabled bzw.
+    chat.rooms.space.enabled: false.
+  * havora status: „verwaltete Räume“ statt „Räume aus AD-Gruppen“, dazu
+    „Space“.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Fri, 04 Dec 2026 12:00:00 +0100
+
 havora-chat (0.12.0) unstable; urgency=medium
 
   * Verzeichnis (ADR 0052): directory.refresh nennt havora-chat-

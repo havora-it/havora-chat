@@ -134,7 +134,8 @@ def main():
             return 0, "Abgleich mit dem AD folgt in wenigen Minuten"
         when = datetime.datetime.fromisoformat(last["time"])
         summary = (f"{last.get('users', 0)} Nutzer, {last.get('bots', 0)} Bots, "
-                   f"{len(last.get('rooms', {}))} Räume aus AD-Gruppen")
+                   f"{len(last.get('rooms', {}))} verwaltete Räume"
+                   + (", Space" if last.get('space') else ""))
         if not last.get("ok"):
             # Einzelner Fehlschlag (z. B. Neustart von MAS): WARN; seit über
             # einer Stunde kein erfolgreicher Lauf: CRIT
@@ -155,7 +156,7 @@ def main():
                        + ", ".join("@" + c for c in conflicts) + " (Anmeldung scheitert; README von havora-chat, "
                        "„Gleichnamige Konten“). " + summary)
         if last.get("room_error"):
-            return 1, f"Räume aus AD-Gruppen nicht abgeglichen: {last['room_error']}. {summary}"
+            return 1, f"Verwaltete Räume nicht abgeglichen: {last['room_error']}. {summary}"
         return 0, f"Abgleich mit dem AD {last['time']}: {summary}"
 
     def bot_tokens():

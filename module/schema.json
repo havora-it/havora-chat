@@ -24,11 +24,31 @@
           "type": "object",
           "additionalProperties": false,
           "default": {},
-          "description": "Chaträume aus AD-Gruppen: Jede Gruppe mit dem Präfix wird ein Raum (Name aus der Beschreibung der Gruppe); ihre Mitglieder (auch verschachtelt) mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird entfernt",
+          "description": "Verwaltete Chaträume: Jede AD-Gruppe mit dem Präfix wird ein Raum (Name aus der Beschreibung der Gruppe); ihre Mitglieder (auch verschachtelt) mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird entfernt. Dazu ein Firmenraum für alle (everyone) und ein Space der Firma (space)",
           "properties": {
-            "enabled": {"type": "boolean", "default": true, "description": "Räume aus AD-Gruppen abgleichen"},
+            "enabled": {"type": "boolean", "default": true, "description": "Verwaltete Räume abgleichen (Räume aus AD-Gruppen, Firmenraum und Space); false schaltet alle ab, vorhandene Räume bleiben unverändert"},
             "group_prefix": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "default": "room-", "description": "Präfix der AD-Gruppen (sAMAccountName), die Räume werden. Bis havora-chat 0.4.0 war die Vorgabe havora-room-; solche Gruppen bleiben Räume (mit Warnung, umbenennen behält den Raum)"},
-            "encrypted": {"type": "boolean", "default": true, "description": "Neue Räume Ende-zu-Ende-verschlüsselt (wie private Räume in Element); gilt nur beim Anlegen"}
+            "encrypted": {"type": "boolean", "default": true, "description": "Neue Räume Ende-zu-Ende-verschlüsselt (wie private Räume in Element), auch der Firmenraum; gilt nur beim Anlegen"},
+            "everyone": {
+              "type": "object",
+              "additionalProperties": false,
+              "default": {},
+              "description": "Firmenraum für alle (ab havora-chat 0.13.0): Alle Mitglieder von chat.access.user_groups (ohne Bots) kommen hinein, wer den Chat-Zugang verliert, wird entfernt",
+              "properties": {
+                "enabled": {"type": "boolean", "default": true, "description": "Firmenraum anlegen und abgleichen. Abschalten löscht den Raum nicht: Er bleibt mit Verlauf und Mitgliedern, wird aber nicht mehr abgeglichen und aus dem Space gelöst"},
+                "name": {"type": "string", "minLength": 1, "maxLength": 80, "default": "Alle", "description": "Name des Firmenraums; eine Änderung benennt den Raum beim nächsten Abgleich um"}
+              }
+            },
+            "space": {
+              "type": "object",
+              "additionalProperties": false,
+              "default": {},
+              "description": "Space der Firma (ab havora-chat 0.13.0): Element zeigt alle verwalteten Räume (Firmenraum und Räume aus AD-Gruppen) gesammelt darin; alle Chat-Nutzer sind Mitglied. Nicht verschlüsselt (enthält keine Nachrichten)",
+              "properties": {
+                "enabled": {"type": "boolean", "default": true, "description": "Space anlegen und abgleichen. Abschalten löscht ihn nicht: Er bleibt, wie er ist, wird aber nicht mehr abgeglichen"},
+                "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Name des Space; ohne Angabe customer.name"}
+              }
+            }
           }
         },
         "federation": {

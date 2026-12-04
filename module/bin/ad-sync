@@ -25,6 +25,14 @@ Thorsten 2026-10-31):
   Matrix-Konto kommen hinein (Admin-API von Synapse), wer die Gruppe
   verlässt, wird entfernt. Wer selbst gegangen ist, wird nicht wieder
   hineingezogen.
+- Firmenraum „Alle“ (chat.rooms.everyone, ab 0.13.0): ein Raum wie die aus
+  AD-Gruppen, Mitglieder sind alle Mitglieder von chat.access.user_groups
+  (ohne Bots). Abschalten lässt den Raum stehen, er wird nur nicht mehr
+  abgeglichen.
+- Firmen-Space (chat.rooms.space, ab 0.13.0): Space (m.space, nicht
+  verschlüsselt) mit dem Firmennamen, alle verwalteten Räume hängen darin
+  (m.space.child), alle Chat-Nutzer sind Mitglied. Räume, die nicht mehr
+  verwaltet werden, löst der Abgleich aus dem Space.
 - Anzeigename und Mail aus dem AD nachziehen (Profil in Synapse, Adresse in
   MAS), nur wenn sie abweichen.
 - Die Gruppen aus chat.access legt havora-identity an (module.yaml:
@@ -81,6 +89,13 @@ ACCOUNT_ATTRS = ["sAMAccountName", "whenCreated", "objectGUID", "userAccountCont
 LOCALPART = re.compile(r"^[a-z0-9.=_/+-]+$")
 SUBJECT = re.compile(r"^[^:]+:[0-9]{14}\.[0-9]Z$")
 ROOM_STATE = "org.havora.ad_group"
+# Kennzeichen (statt objectGUID einer Gruppe) von Firmenraum und Space; eine
+# objectGUID hat nie diese Form
+EVERYONE_KEY = "havora:everyone"
+SPACE_KEY = "havora:space"
+EVERYONE_NAME = "Alle"
+# Schlüssel des Firmenraums in result["rooms"] (dort sonst Gruppennamen)
+EVERYONE_RESULT = "chat.rooms.everyone"
 NEVER_EXPIRES = (0, 9223372036854775807)
 # Bots der Module: Konten ohne AD-Konto, Präfix für SSO gesperrt (mas.yaml)
 BOT_PREFIX = "havora-bot-"
@@ -375,6 +390,9 @@ class Sync:
         # für einen Lauf
         self._mx = None
         self._system_session = None
+        # Mitglieder von chat.access.user_groups (wanted), für Firmenraum und Space
+        self.user_members = set()
+        self.user_groups_missing = []
         self.restart = self._restart
 
     def warn(self, text):
@@ -406,6 +424,10 @@ class Sync:
             if kind and not account["disabled"] and not account["expired"]:
                 wanted[subject(account)] = dict(account, kind=kind)
         self.result["users"] = sum(1 for a in wanted.values() if a["kind"] == "user")
+        # Für Firmenraum und Space: Mitglieder von chat.access.user_groups
+        # (auch deaktivierte, wie in Räumen aus AD-Gruppen), ohne Bots
+        self.user_members = members["user"]
+        self.user_groups_missing = [n for n in missing if n in groups["user"]]
         self.result["bots"] = sum(1 for a in wanted.values() if a["kind"] == "bot")
         return accounts, wanted, missing
 
@@ -546,12 +568,12 @@ class Sync:
         state["locked_by_sync"] = sorted(locked_by_sync)
 
         if self.conf.get("rooms", {}).get("enabled", True) and not self.dry:
-            # Fehler bei den Räumen halten die Konten nicht auf (Sperren gelten schon)
+            # Fehler bei den Räumen (AD-Gruppen, Firmenraum, Space) halten die Konten nicht auf
             try:
                 self.rooms(users, linked, wanted, accounts)
             except SyncError as e:
                 self.result["room_error"] = str(e)
-                self.warn(f"Räume aus AD-Gruppen: {e}")
+                self.warn(f"Verwaltete Räume: {e}")
         return self.result
 
     # --- Räume aus AD-Gruppen ---------------------------------------------
@@ -572,7 +594,8 @@ class Sync:
         return session["data"]["attributes"]["access_token"], session["data"]["id"], uid
 
     def rooms(self, users, linked, wanted, accounts):
-        prefix = self.conf["rooms"].get("group_prefix", ROOM_PREFIX)
+        rooms_conf = self.conf["rooms"]
+        prefix = rooms_conf.get("group_prefix", ROOM_PREFIX)
         groups = [dict(g, prefix=prefix) for g in self.ad.room_groups(prefix)]
         if not LEGACY_ROOM_PREFIX.lower().startswith(prefix.lower()):
             seen = {g["guid"] for g in groups}
@@ -583,12 +606,66 @@ class Sync:
                 new = prefix + group["name"][len(LEGACY_ROOM_PREFIX):]
                 self.warn(f"AD-Gruppe {group['name']}: altes Präfix {LEGACY_ROOM_PREFIX} (reserviert), Raum wird "
                           f"weiter abgeglichen; bitte in {new} umbenennen, der Raum bleibt erhalten")
-        if not groups:
+        everyone = rooms_conf.get("everyone", {}).get("enabled", True)
+        space = rooms_conf.get("space", {}).get("enabled", True)
+        if (everyone or space) and self.user_groups_missing:
+            # Unvollständige Mitgliederliste würde alle hinauswerfen
+            self.warn("Firmenraum und Space nicht abgeglichen: AD-Gruppen aus chat.access.user_groups fehlen ("
+                      + ", ".join(self.user_groups_missing) + ")")
+            everyone = space = False
+        if everyone:
+            name = rooms_conf.get("everyone", {}).get("name") or EVERYONE_NAME
+            groups.append({"guid": EVERYONE_KEY, "name": EVERYONE_RESULT, "title": name, "dn": None,
+                           "members": set(self.user_members), "order": "0",
+                           "join_reason": "Chat-Zugang", "kick_reason": "kein Chat-Zugang mehr",
+                           "created_for": "für alle mit Chat-Zugang",
+                           "topic": "Alle mit Chat-Zugang; Mitglieder verwaltet das AD (chat.access.user_groups)"})
+        if not groups and not space:
             self.result["rooms"] = {}
             return
         server = self.conf["server_name"]
         me = f"@{self.conf['system_user']}:{server}"
-        self._rooms(self.mx(users), me, groups, users, linked, accounts, server)
+        mx = self.mx(users)
+        known = self.known_rooms(mx)
+        account_of = self.account_of(users, linked, accounts)
+        managed = self._rooms(mx, me, groups, users, account_of, server, known)
+        if space:
+            self.space(mx, me, managed, users, account_of, server, known)
+        for guid, room in known.items():
+            if guid in (EVERYONE_KEY, SPACE_KEY):
+                if guid == EVERYONE_KEY and not everyone:
+                    log(f"Firmenraum {room}: wird nicht abgeglichen (chat.rooms.everyone bzw. fehlende Gruppen), "
+                        "Raum und Mitglieder bleiben unverändert")
+                elif guid == SPACE_KEY and not space:
+                    log(f"Space {room}: wird nicht abgeglichen (chat.rooms.space bzw. fehlende Gruppen), "
+                        "Space und Mitglieder bleiben unverändert")
+                continue
+            if guid not in {g["guid"] for g in groups}:
+                self.warn(f"Raum {room}: AD-Gruppe gibt es nicht mehr; Raum und Mitglieder bleiben unverändert"
+                          + ("; aus dem Space gelöst" if space else ""))
+
+    @staticmethod
+    def known_rooms(mx):
+        """Räume des Systemkontos mit Kennzeichen: {objectGUID bzw. EVERYONE_KEY/SPACE_KEY: Raum-ID}."""
+        _, joined = mx.call("GET", "/_matrix/client/v3/joined_rooms")
+        known = {}
+        for room in joined.get("joined_rooms", []):
+            status, data = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/{ROOM_STATE}/",
+                                   expect=(200, 404))
+            if status == 200 and data and data.get("guid"):
+                known[data["guid"]] = room
+        return known
+
+    @staticmethod
+    def account_of(users, linked, accounts):
+        """Matrix-Konten je AD-Name (nur über die Verknüpfung, nie über den Namen allein)."""
+        result = {}
+        for subj, uid in linked.items():
+            name = subj.split(":", 1)[0]
+            acc = accounts.get(name)
+            if uid in users and acc and subject(acc) == subj:
+                result[name] = users[uid]
+        return result
 
     def mx(self, users):
         """Synapse mit dem Token des Systemkontos (einmal je Lauf, am Ende widerrufen)."""
@@ -785,90 +862,132 @@ class Sync:
                            "module": module})
         self.result["tokens"] = tokens
 
-    def _rooms(self, mx, me, groups, users, linked, accounts, server):
-        # Bestehende Räume des Systemkontos mit Kennzeichen (objectGUID der Gruppe)
-        _, joined = mx.call("GET", "/_matrix/client/v3/joined_rooms")
-        known = {}
-        for room in joined.get("joined_rooms", []):
-            status, data = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/{ROOM_STATE}/",
-                                   expect=(200, 404))
-            if status == 200 and data and data.get("guid"):
-                known[data["guid"]] = room
-        # Matrix-Konten je AD-Name (nur über die Verknüpfung, nie über den Namen allein)
-        account_of = {}
-        for subj, uid in linked.items():
-            name = subj.split(":", 1)[0]
-            acc = accounts.get(name)
-            if uid in users and acc and subject(acc) == subj:
-                account_of[name] = users[uid]
-        seen = set()
-        for group in sorted(groups, key=lambda g: g["name"].lower()):
-            title = group["description"] or group["name"][len(group.get("prefix", "")):] or group["name"]
-            seen.add(group["guid"])
+    def _rooms(self, mx, me, groups, users, account_of, server, known):
+        """Räume aus AD-Gruppen und Firmenraum abgleichen. Ergebnis: {Raum-ID: order im Space}."""
+        managed = {}
+        for group in sorted(groups, key=lambda g: (g["guid"] != EVERYONE_KEY, g["name"].lower())):
+            title = (group.get("title") or group.get("description") or group["name"][len(group.get("prefix", "")):]
+                     or group["name"])
             room = known.get(group["guid"])
             if room is None:
                 room = self.create_room(mx, me, group, title)
             else:
-                _, current = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/",
-                                     expect=(200, 404))
-                if (current or {}).get("name") != title:
-                    mx.call("PUT", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/", {"name": title})
-                    log(f"Raum {room}: Name „{title}“ (Beschreibung der AD-Gruppe {group['name']})")
+                self.rename(mx, room, title, f"Beschreibung der AD-Gruppe {group['name']}"
+                            if group["guid"] != EVERYONE_KEY else "chat.rooms.everyone.name")
+            managed[room] = group.get("order")
             info = {"room": room, "name": title, "joined": [], "removed": [], "left_self": []}
             self.result["rooms"][group["name"]] = info
-            desired = set()
-            for name in self.ad.members(group["dn"]):
-                user = account_of.get(name)
-                if user is None:
-                    continue
-                desired.add(f"@{user['username']}:{server}")
-            _, members = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/members")
-            state = {}
-            for event in members.get("chunk", []):
-                state[event["state_key"]] = (event["content"].get("membership"), event.get("sender"))
-            for mxid in sorted(desired):
-                membership, sender = state.get(mxid, (None, None))
-                if membership in ("join", "invite", "ban"):
-                    continue
-                if membership == "leave" and sender == mxid:
-                    info["left_self"].append(mxid)
-                    continue
-                localpart = mxid[1:].split(":", 1)[0]
-                user = next((u for u in users.values() if u["username"] == localpart), {})
-                if user.get("locked_at"):
-                    continue
-                try:
-                    mx.call("POST", f"/_synapse/admin/v1/join/{q(room)}", {"user_id": mxid})
-                except SyncError as e:
-                    # z. B. Konto gerade erst angelegt, Synapse kennt es noch nicht
-                    self.warn(f"Raum „{title}“: {mxid} nicht hinzugefügt ({e}); nächster Lauf versucht es wieder")
-                    continue
-                log(f"Raum „{title}“: {mxid} hinzugefügt (Mitglied der AD-Gruppe {group['name']})")
-                info["joined"].append(mxid)
-            for mxid, (membership, _) in sorted(state.items()):
-                if mxid == me or mxid in desired or membership not in ("join", "invite"):
-                    continue
-                try:
-                    mx.call("POST", f"/_matrix/client/v3/rooms/{q(room)}/kick",
-                            {"user_id": mxid, "reason": f"nicht mehr in der AD-Gruppe {group['name']}"})
-                except SyncError as e:
-                    self.warn(f"Raum „{title}“: {mxid} nicht entfernt ({e})")
-                    continue
-                log(f"Raum „{title}“: {mxid} entfernt (nicht mehr in der AD-Gruppe {group['name']})")
-                info["removed"].append(mxid)
-        for guid, room in known.items():
-            if guid not in seen:
-                self.warn(f"Raum {room}: AD-Gruppe gibt es nicht mehr; Raum und Mitglieder bleiben unverändert")
+            names = group["members"] if "members" in group else self.ad.members(group["dn"])
+            desired = {f"@{account_of[n]['username']}:{server}" for n in names if n in account_of}
+            self.members(mx, me, room, title, desired, users, info,
+                         group.get("join_reason", f"Mitglied der AD-Gruppe {group['name']}"),
+                         group.get("kick_reason", f"nicht mehr in der AD-Gruppe {group['name']}"))
+        return managed
+
+    @staticmethod
+    def rename(mx, room, title, source):
+        _, current = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/", expect=(200, 404))
+        if (current or {}).get("name") != title:
+            mx.call("PUT", f"/_matrix/client/v3/rooms/{q(room)}/state/m.room.name/", {"name": title})
+            log(f"Raum {room}: Name „{title}“ ({source})")
+
+    def members(self, mx, me, room, title, desired, users, info, join_reason, kick_reason):
+        """Mitglieder wie desired: direkt beitreten lassen bzw. entfernen; wer selbst ging, bleibt draußen."""
+        _, members = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/members")
+        state = {}
+        for event in members.get("chunk", []):
+            state[event["state_key"]] = (event["content"].get("membership"), event.get("sender"))
+        for mxid in sorted(desired):
+            membership, sender = state.get(mxid, (None, None))
+            if membership in ("join", "invite", "ban"):
+                continue
+            if membership == "leave" and sender == mxid:
+                info["left_self"].append(mxid)
+                continue
+            localpart = mxid[1:].split(":", 1)[0]
+            user = next((u for u in users.values() if u["username"] == localpart), {})
+            if user.get("locked_at"):
+                continue
+            try:
+                mx.call("POST", f"/_synapse/admin/v1/join/{q(room)}", {"user_id": mxid})
+            except SyncError as e:
+                # z. B. Konto gerade erst angelegt, Synapse kennt es noch nicht
+                self.warn(f"Raum „{title}“: {mxid} nicht hinzugefügt ({e}); nächster Lauf versucht es wieder")
+                continue
+            log(f"Raum „{title}“: {mxid} hinzugefügt ({join_reason})")
+            info["joined"].append(mxid)
+        for mxid, (membership, _) in sorted(state.items()):
+            if mxid == me or mxid in desired or membership not in ("join", "invite"):
+                continue
+            try:
+                mx.call("POST", f"/_matrix/client/v3/rooms/{q(room)}/kick", {"user_id": mxid, "reason": kick_reason})
+            except SyncError as e:
+                self.warn(f"Raum „{title}“: {mxid} nicht entfernt ({e})")
+                continue
+            log(f"Raum „{title}“: {mxid} entfernt ({kick_reason})")
+            info["removed"].append(mxid)
+
+    # --- Firmen-Space -------------------------------------------------------
+    def space(self, mx, me, managed, users, account_of, server, known):
+        """Space der Firma: Name aus space_name, alle Chat-Nutzer Mitglied, verwaltete Räume als Kinder."""
+        title = self.conf.get("space_name") or self.conf["rooms"].get("space", {}).get("name") or "Firma"
+        room = known.get(SPACE_KEY)
+        if room is None:
+            room = self.create_space(mx, title)
+        else:
+            self.rename(mx, room, title, "Firmenname bzw. chat.rooms.space.name")
+        info = {"room": room, "name": title, "joined": [], "removed": [], "left_self": [], "added": [],
+                "unlinked": []}
+        self.result["space"] = info
+        desired = {f"@{account_of[n]['username']}:{server}" for n in self.user_members if n in account_of}
+        self.members(mx, me, room, title, desired, users, info, "Chat-Zugang", "kein Chat-Zugang mehr")
+        # Kinder: m.space.child je verwaltetem Raum; leerer Inhalt löst ihn
+        _, events = mx.call("GET", f"/_matrix/client/v3/rooms/{q(room)}/state")
+        current = {e["state_key"]: e.get("content") or {} for e in events or []
+                   if e.get("type") == "m.space.child"}
+        for child, order in sorted(managed.items()):
+            want = {"via": [server], "suggested": True}
+            if order:
+                want["order"] = order
+            if current.get(child) != want:
+                mx.call("PUT", f"/_matrix/client/v3/rooms/{q(room)}/state/m.space.child/{q(child)}", want)
+                log(f"Space „{title}“: Raum {child} eingehängt")
+                info["added"].append(child)
+        for child, content in sorted(current.items()):
+            if content and child not in managed:
+                mx.call("PUT", f"/_matrix/client/v3/rooms/{q(room)}/state/m.space.child/{q(child)}", {})
+                log(f"Space „{title}“: Raum {child} gelöst (nicht mehr verwaltet)")
+                info["unlinked"].append(child)
+
+    def create_space(self, mx, title):
+        body = {
+            "preset": "private_chat", "visibility": "private", "name": title,
+            "topic": "Räume der Firma; verwaltet havora-chat",
+            "creation_content": {"type": "m.space"},
+            # Space: nicht verschlüsselt (enthält keine Nachrichten)
+            "initial_state": [
+                {"type": ROOM_STATE, "state_key": "", "content": {"guid": SPACE_KEY}},
+                {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "shared"}}],
+            # Kinder, Mitglieder und Einstellungen nur das Systemkonto
+            "power_level_content_override": {
+                "users_default": 0, "events_default": 100, "state_default": 100,
+                "invite": 100, "kick": 100, "ban": 100, "redact": 100},
+        }
+        _, data = mx.call("POST", "/_matrix/client/v3/createRoom", body)
+        log(f"Space „{title}“ angelegt: {data['room_id']}")
+        return data["room_id"]
 
     def create_room(self, mx, me, group, title):
-        initial = [{"type": ROOM_STATE, "state_key": "", "content": {"guid": group["guid"], "group": group["name"]}},
+        mark = {"guid": group["guid"]} if group["guid"] == EVERYONE_KEY else {"guid": group["guid"],
+                                                                             "group": group["name"]}
+        initial = [{"type": ROOM_STATE, "state_key": "", "content": mark},
                    {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "shared"}}]
         if self.conf["rooms"].get("encrypted", True):
             initial.append({"type": "m.room.encryption", "state_key": "",
                             "content": {"algorithm": "m.megolm.v1.aes-sha2"}})
         body = {
             "preset": "private_chat", "visibility": "private", "name": title,
-            "topic": f"Raum der AD-Gruppe {group['name']}; Mitglieder verwaltet das AD",
+            "topic": group.get("topic") or f"Raum der AD-Gruppe {group['name']}; Mitglieder verwaltet das AD",
             "initial_state": initial,
             # Mitglieder verwaltet nur das AD (über das Systemkonto): Einladen,
             # Entfernen und Raumeinstellungen nur mit Stufe 100
@@ -884,7 +1003,7 @@ class Sync:
             },
         }
         _, data = mx.call("POST", "/_matrix/client/v3/createRoom", body)
-        log(f"Raum „{title}“ für die AD-Gruppe {group['name']} angelegt: {data['room_id']}")
+        log(f"Raum „{title}“ {group.get('created_for', 'für die AD-Gruppe ' + group['name'])} angelegt: {data['room_id']}")
         return data["room_id"]
 
 

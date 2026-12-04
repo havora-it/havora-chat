@@ -237,6 +237,10 @@ def test_mas_admin_api_and_client():
     assert sync["user_groups"] == ["havora-chat-users", "Geschäftsführung"]
     assert sync["mas_admin"] == "http://127.0.0.1:8087" and sync["matrix_url"] == "https://matrix.muster.de"
     assert sync["rooms"]["group_prefix"] == "room-"
+    # Firmen-Space: Name aus customer.name, übersteuerbar mit chat.rooms.space.name
+    assert sync["space_name"] == "Muster & Söhne"
+    named = configured(rooms={"enabled": True, "space": {"enabled": True, "name": "Team Muster"}})
+    assert json.loads(render("ad-sync.json.j2", named))["space_name"] == "Team Muster"
     assert "answer_users" not in sync
     assert sync["module_bots"] == CHAT_BOTS
 
@@ -680,6 +684,13 @@ def test_schema():
     assert list(v.iter_errors({"access": {"user_groups": ["a,b"]}}))
     assert not list(v.iter_errors({"rooms": {"group_prefix": "chat-", "enabled": False}}))
     assert list(v.iter_errors({"rooms": {"group_prefix": "chat raum"}}))
+    rooms = chat["properties"]["rooms"]["properties"]
+    assert rooms["everyone"]["properties"]["name"]["default"] == "Alle"
+    assert rooms["everyone"]["properties"]["enabled"]["default"] is True
+    assert rooms["space"]["properties"]["enabled"]["default"] is True
+    assert not list(v.iter_errors({"rooms": {"everyone": {"enabled": False, "name": "Team"}, "space": {"name": "X"}}}))
+    assert list(v.iter_errors({"rooms": {"everyone": {"name": ""}}}))
+    assert list(v.iter_errors({"rooms": {"space": True}}))
 
 
 def test_notices():

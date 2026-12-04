@@ -3,6 +3,9 @@
     Gruppen und Startmitglieder legt havora-identity an (module.yaml: directory);
     module_bots: Bots der Module (module.yaml: chat_bot, havora-core >= 0.14.0). -#}
 {%- set realm = config.identity.realm | lower -%}
+{#- Name des Firmen-Space (chat.rooms.space.name, sonst der Firmenname wie in
+    MAS und Authelia: customer.name) -#}
+{%- set space_name = (config.chat.rooms.space | default({})).name | default(config.customer.name, true) -%}
 {{ {
   "comment": "Von havora verwaltet (Modul chat) - nicht von Hand ändern.",
   "server_name": config.domain.primary,
@@ -11,6 +14,7 @@
   "user_groups": config.chat.access.user_groups,
   "bot_groups": config.chat.access.bot_groups,
   "rooms": config.chat.rooms,
+  "space_name": space_name,
   "module_bots": chat_bots,
   "system_user": "havora-system",
   "provider_id": "01K8HAVRA0CHAT0AVTHEN00000",

@@ -105,6 +105,15 @@ bleiben Räume, mit Warnung): Name aus der Beschreibung der Gruppe,
 Mitglieder mit Chat-Zugang kommen hinein, wer die Gruppe verlässt, wird
 entfernt.
 .IP \(bu 2
+Firmenraum (\fBchat.rooms.everyone\fR, Name Standard \fBAlle\fR): alle
+Mitglieder von \fBchat.access.user_groups\fR ohne Bots; wer den Zugang
+verliert, wird entfernt. Abschalten löscht den Raum nicht, er wird nur
+nicht mehr abgeglichen.
+.IP \(bu 2
+Space der Firma (\fBchat.rooms.space\fR, Name aus \fBcustomer.name\fR):
+alle Chat-Nutzer sind Mitglied, alle verwalteten Räume hängen darin; nicht
+mehr verwaltete Räume werden aus dem Space gelöst.
+.IP \(bu 2
 Anzeigename und Mail aus dem AD nachziehen, nur wenn sie abweichen.
 .IP \(bu 2
 Bots der Module (\fBchat_bot\fR in module.yaml): Konto

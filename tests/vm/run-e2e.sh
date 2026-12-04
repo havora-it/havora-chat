@@ -208,6 +208,20 @@ check "e2e-carl im Raum Altbestand" ext rooms e2e-carl "'Altbestand'" yes
 check "Umbenannt in room-alt: Abgleich ohne Warnung" sh -c "ssh $ssh_opts root@$ip 'samba-tool group rename havora-room-alt --samaccountname=room-alt --force-new-cn=room-alt >/dev/null && havora-chat sync 2>&1' | grep -c 'altes Präfix' | grep -qx 0"
 check "e2e-carl weiter im selben Raum Altbestand (objectGUID)" ext rooms e2e-carl "'Altbestand'" yes
 
+echo "== Firmenraum „Alle“ und Firmen-Space (ab 0.13.0)"
+check "e2e-anna im Firmenraum Alle (verschlüsselt, nur das Systemkonto lädt ein)" ext rooms e2e-anna Alle yes
+check "e2e-carl im Firmenraum Alle" ext rooms e2e-carl Alle yes
+check "Space „E2E Chat“ (customer.name) mit Alle und Projekt Alpha" ext space e2e-anna "'E2E Chat'" "'Alle,Projekt Alpha'"
+check "Space enthält auch Altbestand (Sicht e2e-carl)" ext space e2e-carl "'E2E Chat'" "'Alle,Altbestand'"
+# Erster Lauf legt das Konto an; Synapse kennt es erst, wenn MAS es übertragen hat (ggf. nächster Lauf)
+check "e2e-dora (ohne Anmeldung) bekommt Chat-Zugang: Abgleich legt das Konto an" sh -c "ssh $ssh_opts root@$ip 'samba-tool user add e2e-dora --random-password >/dev/null && samba-tool group addmembers havora-chat-users e2e-dora' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'Konto @e2e-dora für AD-Konto e2e-dora vorab angelegt'\""
+check "Nächster Abgleich ohne Fehler (Synapse kennt @e2e-dora)" sut "havora-chat sync >/dev/null"
+check "@e2e-dora in Synapse im Raum Alle" cc member e2e-dora join Alle
+check "e2e-dora verliert den Chat-Zugang: aus Alle entfernt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-chat-users e2e-dora' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync '@e2e-dora:$domain entfernt (kein Chat-Zugang mehr)'\""
+check "@e2e-dora in Synapse nicht mehr im Raum Alle" cc member e2e-dora leave Alle
+check "Gruppe room-projekt gelöscht: Raum aus dem Space gelöst, Raum bleibt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group delete room-projekt >/dev/null' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gelöst (nicht mehr verwaltet)'\""
+check "Space ohne Projekt Alpha, e2e-anna weiter im Raum" sh -c "ssh $ssh_opts root@$ip \"cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py space e2e-anna 'E2E Chat' Alle 'Projekt Alpha' && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py rooms e2e-anna 'Projekt Alpha' yes\""
+
 echo "== Bots"
 check "Bot-Konto e2e-bot in havora-chat-bots (ohne TOTP)" sut "samba-tool user add e2e-bot --random-password >/dev/null && samba-tool group addmembers havora-chat-bots e2e-bot"
 check "havora-chat bot token e2e-bot" sut "havora-chat bot token e2e-bot --label E2E >/tmp/bot.txt; rc=\$?; grep -v '^Token:' /tmp/bot.txt; sed -n 's/^Token: *//p' /tmp/bot.txt >/root/bot-token; chmod 600 /root/bot-token; test \$rc = 0 && test -s /root/bot-token && grep -q '@e2e-bot:$domain' /tmp/bot.txt"
