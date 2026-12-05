@@ -5,11 +5,13 @@
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
 #     freehold-crowdsec, freehold-proxy, freehold-identity,
-#     freehold-antivirus, freehold-db, freehold-valkey, freehold-vm (Git-Repos); gebaut wird je
+#     freehold-antivirus, freehold-db, freehold-valkey, freehold-vm,
+#     havora-archive-keyring (Git-Repos); gebaut wird je
 #     REF_<REPO> (Standard origin/main), dieses Repo im aktuellen Stand
 #   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
 #     REF_ANTIVIRUS, REF_DB, REF_VALKEY, REF_VM: andere Stände
 #   (havora-db hängt von havora-valkey ab, eigenes Repo freehold-valkey)
+#   REF_KEYRING: Stand von havora-archive-keyring (havora-host hängt davon ab)
 set -eu
 ws=$(cd "$1" && pwd)
 mkdir -p "$2"
@@ -70,6 +72,11 @@ for r in core firewall crowdsec proxy identity antivirus db valkey vm; do
 	identity) cp "$src/tests/vm/identity-e2e.py" "$src/tests/vm/smtp-sink.py" "$out/" ;;
 	esac
 done
+# havora-host (>= 0.171.0) hängt von havora-archive-keyring ab (Repo ohne freehold-Präfix)
+ref=${REF_KEYRING:-origin/main}
+src=$(export_ref havora-archive-keyring "$ref")
+echo "havora-archive-keyring $ref $(git -C "$ws/havora-archive-keyring" rev-parse --short "$ref")" >>"$out/staende.txt"
+build keyring "$src"
 build chat "$repo"
 echo "freehold-chat Arbeitsstand $(git -C "$repo" rev-parse --short HEAD)" >>"$out/staende.txt"
 cp "$here/havora.yaml" "$here/chat-e2e.py" "$here/chat-checks.sh" "$out/"
