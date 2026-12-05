@@ -5,13 +5,14 @@
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
 #     freehold-crowdsec, freehold-proxy, freehold-identity,
-#     freehold-antivirus, freehold-db, freehold-valkey, freehold-vm,
+#     freehold-antivirus, freehold-db, freehold-valkey, freehold-vm, freehold-schema,
 #     havora-archive-keyring (Git-Repos); gebaut wird je
 #     REF_<REPO> (Standard origin/main), dieses Repo im aktuellen Stand
 #   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_PROXY, REF_IDENTITY,
 #     REF_ANTIVIRUS, REF_DB, REF_VALKEY, REF_VM: andere Stände
 #   (havora-db hängt von havora-valkey ab, eigenes Repo freehold-valkey)
-#   REF_KEYRING: Stand von havora-archive-keyring (havora-host hängt davon ab)
+#   REF_KEYRING: Stand von havora-archive-keyring, REF_SCHEMA von freehold-schema
+#   (havora-host hängt von beiden ab)
 set -eu
 ws=$(cd "$1" && pwd)
 mkdir -p "$2"
@@ -45,9 +46,10 @@ export_ref() {
 
 rm -f "$out"/*.deb
 : >"$out/staende.txt"
-for r in core firewall crowdsec proxy identity antivirus db valkey vm; do
+for r in core schema firewall crowdsec proxy identity antivirus db valkey vm; do
 	case $r in
 	core) ref=${REF_CORE:-origin/main} ;;
+	schema) ref=${REF_SCHEMA:-origin/main} ;;
 	firewall) ref=${REF_FIREWALL:-origin/main} ;;
 	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
 	proxy) ref=${REF_PROXY:-origin/main} ;;
