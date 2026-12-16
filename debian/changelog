@@ -1,3 +1,10 @@
+havora-chat (0.12.1) unstable; urgency=medium
+
+  * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille
+    IT umgestellt.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 16 Dec 2026 00:50:31 +0100
+
 havora-chat (0.12.0) unstable; urgency=medium
 
   * Verzeichnis (ADR 0052): directory.refresh nennt havora-chat-
