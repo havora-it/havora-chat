@@ -91,12 +91,18 @@ user_directory:
   search_all_users: true
 
 # Element Call (MatrixRTC): Raumübersicht (MSC3266), Transports-Endpunkt
-# für LiveKit (MSC4143/MSC4519), state_after in sync (MSC4222), verzögerte
-# Ereignisse (MSC4140) gegen hängende Anrufe
+# für LiveKit (MSC4143/MSC4519, unstabil für ältere Clients), state_after
+# in sync (MSC4222), verzögerte Ereignisse (MSC4140) gegen hängende
+# Anrufe; lk-jwt-service als Application Service: Mitgliedschaft abfragen
+# (MSC4502) und /rtc/livekit/* an ihn weiterleiten (MSC4512)
 experimental_features:
   msc3266_enabled: true
   msc4143_enabled: true
   msc4222_enabled: true
+  msc4502_enabled: true
+  msc4512_enabled: true
+app_service_config_files:
+  - /config/lk-jwt-registration.yaml
 max_event_delay_duration: 24h
 rc_message:
   per_second: 0.5
@@ -104,10 +110,17 @@ rc_message:
 rc_delayed_event_mgmt:
   per_second: 1
   burst_count: 20
+# LiveKit: m.livekit (stabil, MSC4195: Tokens über Synapse und
+# lk-jwt-service) und livekit für ältere Clients (Tokens direkt von
+# call.<domain>/livekit/jwt). url muss genau LIVEKIT_URL in lk-jwt.env sein
 matrix_rtc:
   transports:
-    - type: livekit
+{%- for type in ['m.livekit', 'livekit'] %}
+    - type: {{ type }}
+      url: "wss://{{ hostname('call') }}/livekit/sfu"
       livekit_service_url: "https://{{ hostname('call') }}/livekit/jwt"
+{%- endfor %}
+  advertise_msc4195_stable: true
 {%- if config.turn is defined %}
 
 # TURN für Anrufe zwischen zwei Personen (Element, Element X): coturn von

@@ -8,7 +8,7 @@ Description=Havora: Anruf-Tokens (lk-jwt-service)
 After=network-online.target
 
 [Container]
-Image=registry.havora-it.de/havora-chat/lk-jwt:0.9
+Image=registry.havora-it.de/havora-chat/lk-jwt:0.11
 ContainerName=havora-chat-lk-jwt
 # Über havora-proxy auf dem Host: Hauptdomain und matrix.<domain>
 # (Prüfung der Nutzer), call.<domain> (Räume anlegen über die API von
@@ -23,7 +23,7 @@ EnvironmentFile=%h/lk-jwt.env
 Environment=TZ={{ config.customer.timezone }}
 # Statisches BusyBox (musl) nur für den Healthcheck: das Image enthält
 # außer dem Programm nichts (kein wget, keine Shell)
-Mount=type=image,source=registry.havora-it.de/havora-chat/busybox:1.37,destination=/opt/havora-health,rw=false
+Mount=type=image,source=registry.havora-it.de/havora-chat/busybox:1.38,destination=/opt/havora-health,rw=false
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
@@ -43,7 +43,7 @@ AutoUpdate=registry
 # Image für den Healthcheck nur ziehen, wenn es fehlt (Podman 5.4 kennt
 # keine Pull-Policy für .image-Units): ein Start ohne Registry scheitert
 # nicht
-ExecStartPre=/bin/sh -c 'podman image exists registry.havora-it.de/havora-chat/busybox:1.37 || podman pull -q registry.havora-it.de/havora-chat/busybox:1.37 >/dev/null'
+ExecStartPre=/bin/sh -c 'podman image exists registry.havora-it.de/havora-chat/busybox:1.38 || podman pull -q registry.havora-it.de/havora-chat/busybox:1.38 >/dev/null'
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300
