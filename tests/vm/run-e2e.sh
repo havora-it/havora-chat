@@ -69,6 +69,11 @@ status_green() { sut "! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora B
 # Ausdruck des Wiederherstellungsschlüssels (havora-core >= 0.12.0) macht
 # der Test nicht: Diese WARN zählt hier nicht
 recovery='"Havora Wiederherstellung"'
+# Erwartete WARN im Test, eigene Prüfung „Erwartete WARN“: chat.clients ist
+# öffentlich freigegeben (havora.yaml, Schutzfunktionen meldet das), LDAPS
+# behält das selbst signierte Zertifikat von Samba (Test-CA statt Let's
+# Encrypt, certsync übernimmt nichts)
+expected_warn='Havora Schutzfunktionen.*chat\.clients|Havora Identity_LDAPS_Zertifikat.*selbst signierten'
 memory() {
 	sut "for u in synapse mas element-web livekit lk-jwt; do echo MESSUNG Speicher \$u: \$((\$(systemctl --user -M hv-chat@ show -P MemoryCurrent havora-chat-\$u.service 2>/dev/null || echo 0) / 1048576)) MiB; done
 		echo MESSUNG Speicher postgres: \$((\$(systemctl --user -M hv-db@ show -P MemoryCurrent havora-db-postgres.service 2>/dev/null || echo 0) / 1048576)) MiB
@@ -137,7 +142,8 @@ check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderu
 check "Datenbanken synapse und mas angelegt (Abgleich beim Start von PostgreSQL)" sut "journalctl -q _SYSTEMD_USER_UNIT=havora-db-postgres.service | grep -q 'Datenbank synapse: bereit' && journalctl -q _SYSTEMD_USER_UNIT=havora-db-postgres.service | grep -q 'Datenbank mas: bereit'"
 check "PostgreSQL healthy (havora status --json)" healthy db "postgres"
 check "Synapse, MAS, Element Web, LiveKit, lk-jwt healthy" healthy chat "synapse mas element-web livekit lk-jwt"
-check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
+# invite, invite-helper: Einladungen von havora-identity (eigener Samba-Container)
+check "Samba, Authelia, SAMADCON, Einladungen healthy" healthy identity "samba authelia samadcon invite invite-helper"
 check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
 # Nur Test: Wurzel der Test-CA in den Zertifikatsspeicher des Hosts (wie
@@ -151,7 +157,8 @@ check "Container: read-only, keine Capabilities, Speichergrenzen" sut "export XD
 # cgroup und scheitert bei podman exec)
 check "Datenbanken: Rolle synapse kommt in synapse, nicht in mas" sut "pw=\$(cat /var/lib/havora/secrets/db_synapse); systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec -e PGPASSWORD=\$pw havora-db-postgres psql -h 127.0.0.1 -U synapse -d synapse -Atc 'select 1' | grep -qx 1 && systemd-run --quiet --machine=hv-db@ --user --pipe --wait podman exec -e PGPASSWORD=\$pw havora-db-postgres psql -h 127.0.0.1 -U synapse -d mas -c 'select 1' 2>&1 | tee /dev/stderr | grep -q 'permission denied for database'"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
-check "Status ohne WARN/CRIT (Chat, Anrufe, Datenbank)" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] ' | grep -v '$recovery'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '; exit 1"
+check "Status ohne WARN/CRIT (Chat, Anrufe, Datenbank)" sh -c "for i in \$(seq 12); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] ' | grep -v '$recovery' | grep -vE '$expected_warn'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '; exit 1"
+check "Erwartete WARN: Schutzfunktionen nennt chat.clients, LDAPS selbst signiert (Test-CA)" sh -c "ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora >/tmp/e2e-status-$vmid.txt; grep -E '^1 .*Havora Schutzfunktionen.*chat\\.clients' /tmp/e2e-status-$vmid.txt && grep -E '^1 .*Havora Identity_LDAPS_Zertifikat.*selbst signierten' /tmp/e2e-status-$vmid.txt"
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Speicher nach dem Start" memory "nach Start"
@@ -165,12 +172,16 @@ echo "== Zugang nur über AD-Gruppen"
 # Timer anhalten: Die ersten Anmeldungen sollen das Konto über die Vorlage
 # von MAS anlegen, nicht der Abgleich vorab
 sut "systemctl stop havora-chat-sync.timer"
-check "havora-identity legt havora-chat-users (OU=Groups,OU=Havora) und havora-chat-bots (System) an" sut "samba-tool group show havora-chat-users | grep -q '^dn: CN=havora-chat-users,OU=Groups,OU=Havora,' && samba-tool group show havora-chat-bots | grep -q '^dn: CN=havora-chat-bots,OU=Groups,OU=System,OU=Havora,'"
+# Startmitglied admin.test (users:, initial_members all_users, ADR 0052):
+# havora-identity nimmt es in havora-chat-users auf, der erste Abgleich legt
+# @admin.test vorab an (hier ausdrücklich, unabhängig vom Timer)
+check "Startmitglied admin.test: Abgleich legt @admin.test vorab an (ADR 0052)" sh -c "ssh $ssh_opts root@$ip 'havora-chat sync >/dev/null 2>&1; bash /root/e2e/chat-checks.sh mas-has admin.test'"
+check "havora-identity legt havora-chat-users (OU=Groups,OU=Havora) und havora-chat-bots (System) an" sut "for g in havora-chat-users havora-chat-bots; do samba-tool group show \$g 2>&1 | grep -E '^dn:|ERROR' || echo \"\$g: keine Gruppe\"; done | tee /dev/stderr | tr '\\n' ' ' | grep -q 'dn: CN=havora-chat-users,OU=Groups,OU=Havora,.*dn: CN=havora-chat-bots,OU=Groups,OU=System,OU=Havora,'"
 check "Nicht-Mitglied e2e-nora (AD-Konto mit TOTP)" loc aduser e2e-nora
 check "e2e-nora: Authelia verweigert den Chat (access_denied)" ext denied e2e-nora
 check "e2e-bert vor der Aufnahme in die Gruppe: verweigert" ext denied e2e-bert
 check "e2e-anna direkt, e2e-bert über e2e-team verschachtelt in havora-chat-users" sut "samba-tool group addmembers havora-chat-users e2e-anna && samba-tool group add e2e-team >/dev/null && samba-tool group addmembers e2e-team e2e-bert && samba-tool group addmembers havora-chat-users e2e-team"
-check "Keine Matrix-Konten für Nicht-Mitglieder (MAS leer)" cc mas-users 0
+check "Keine Matrix-Konten für Nicht-Mitglieder (in MAS nur admin.test)" cc mas-names admin.test
 
 echo "== Chat"
 check "Element Web, .well-known, keine Passwort-Anmeldung (extern)" ext element
@@ -178,7 +189,7 @@ check "e2e-anna: SSO wie Element Web mit TOTP (extern, Konto über die Vorlage v
 check "e2e-bert: SSO (Mitglied verschachtelt über e2e-team)" ext login e2e-bert
 check "Anzeigename aus dem AD" ext profile e2e-anna
 check "Zwei AD-Nutzer chatten in einem Raum (Nachricht kommt an)" ext chat
-check "Konten in MAS nur aus dem AD: 2 Nutzer, 2 Verknüpfungen mit Authelia, 0 Passwörter" cc mas-accounts "'2 2 0'"
+check "Konten in MAS nur aus dem AD: 3 Nutzer (admin.test, e2e-anna, e2e-bert), 3 Verknüpfungen mit Authelia, 0 Passwörter" cc mas-accounts "'3 3 0'"
 check "Verknüpfung an das AD-Konto gebunden: Subject Name:whenCreated" cc subjects
 check "Abgleich: nichts zu tun" cc sync "'neu 0, gesperrt 0, entsperrt 0, Konflikte 0'"
 
@@ -193,7 +204,7 @@ echo "== Konten vorab, Räume aus AD-Gruppen"
 check "e2e-carl in havora-chat-users, noch nie angemeldet" loc aduser e2e-carl havora-chat-users
 check "Abgleich legt @e2e-carl vorab an" cc sync "'Konto @e2e-carl für AD-Konto e2e-carl vorab angelegt'"
 check "e2e-carl: SSO landet im vorab angelegten Konto" ext login e2e-carl
-check "Kein zweites Konto für e2e-carl (3 Nutzer: anna, bert, carl)" cc mas-users 3
+check "Kein zweites Konto für e2e-carl (admin.test, anna, bert, carl)" cc mas-names "'admin.test e2e-anna e2e-bert e2e-carl'"
 check "Raum-Gruppe room-projekt (Projekt Alpha) mit e2e-anna und e2e-carl" sut "samba-tool group add room-projekt --description='Projekt Alpha' >/dev/null && samba-tool group addmembers room-projekt e2e-anna,e2e-carl"
 check "Abgleich legt den Raum an und fügt hinzu" cc sync "'Raum „Projekt Alpha“ für die AD-Gruppe room-projekt angelegt'"
 check "e2e-anna im Raum Projekt Alpha (verschlüsselt, nur das Systemkonto lädt ein)" ext rooms e2e-anna "'Projekt Alpha'" yes
@@ -222,7 +233,9 @@ check "Tokens widerrufen, neues Standard-Token: Status OK" sut "havora-chat bot 
 echo "== Bots der Module (bottest: chat_bot in module.yaml)"
 check "Token beim Dienstnutzer: Datei 0600, Verzeichnis 0700, hv-bottest" sut "test -f /srv/hv/bottest/chat-bot/token.json || havora-chat sync >/dev/null; stat -c '%U %a' /srv/hv/bottest/chat-bot/token.json | grep -qx 'hv-bottest 600' && stat -c '%U %a' /srv/hv/bottest/chat-bot | grep -qx 'hv-bottest 700' && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"user_id\"] == \"@havora-bot-bottest:$domain\", d' /srv/hv/bottest/chat-bot/token.json && cp /srv/hv/bottest/chat-bot/token.json /root/modbot-1.json"
 check "Modul-Bot meldet sich mit dem Token an und sendet (extern)" ext bot /root/modbot-1.json
-check "Anzeigename des Modul-Bots, kein AD-Konto" sh -c "ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh profile havora-bot-bottest 'E2E Benachrichtigung'\" && ssh $ssh_opts root@$ip '! samba-tool user show havora-bot-bottest >/dev/null 2>&1'"
+# Kein nutzbares AD-Konto: höchstens der deaktivierte Platzhalter für den
+# reservierten Namen (havora-identity, OU System bzw. Havora-System)
+check "Anzeigename des Modul-Bots, kein nutzbares AD-Konto (höchstens deaktivierter Platzhalter)" sh -c "ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh profile havora-bot-bottest 'E2E Benachrichtigung'\" && ssh $ssh_opts root@$ip 'samba-tool user show havora-bot-bottest --attributes=dn,userAccountControl >/tmp/bot-ad.txt 2>/dev/null || { echo kein AD-Konto; exit 0; }; cat /tmp/bot-ad.txt; uac=\$(sed -n \"s/^userAccountControl: //p\" /tmp/bot-ad.txt); test \$((uac & 2)) -ne 0 && grep -qE \"^dn: .*(OU=System,OU=Havora|OU=Havora-System),\" /tmp/bot-ad.txt'"
 check "Abgleich: Token jung, keine Erneuerung" cc sync-not "'neues Token'"
 check "Erneuerung nach 61 Tagen (simulierte Zeit): neue Datei" sut "HAVORA_CHAT_SYNC_NOW=\$(date -u -d '+61 days' +%Y-%m-%dT%H:%M:%S+00:00) /usr/share/havora/modules/chat/bin/ad-sync sync >/tmp/renew.log 2>&1; cat /tmp/renew.log; grep -q 'Bot des Moduls bottest: neues Token (Token älter als 60 Tage)' /tmp/renew.log && ! cmp -s /srv/hv/bottest/chat-bot/token.json /root/modbot-1.json && cp /srv/hv/bottest/chat-bot/token.json /root/modbot-2.json && stat -c '%U %a' /root/modbot-2.json"
 check "Neues Token gilt, das vorige bis zu seinem Ablauf auch (extern)" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py bot /root/modbot-2.json && ip netns exec extern env CHAT_ADDR=192.0.2.1 python3 /root/chat-e2e.py bot /root/modbot-1.json'"
@@ -257,7 +270,7 @@ echo "== Nutzer aus der Antwortdatei (users: admin.test)"
 # Startmitglieder setzt havora-identity (directory, ADR 0052), nicht der Abgleich
 check "AD-Konto admin.test vorhanden (havora-identity, users)" sut "samba-tool user show admin.test >/dev/null 2>&1 || samba-tool user add admin.test --random-password --given-name=Admin --surname=Test >/dev/null"
 check "havora-identity nimmt admin.test in havora-chat-users auf" sut "systemctl start havora-identity-directory.service && samba-tool group listmembers havora-chat-users | grep -qx admin.test"
-check "Abgleich legt @admin.test vorab an" cc sync "'Konto @admin.test für AD-Konto admin.test vorab angelegt'"
+check "@admin.test besteht seit dem ersten Abgleich (Startmitglied)" cc mas-has admin.test
 check "Admin nimmt admin.test heraus: Abgleich sperrt" sh -c "ssh $ssh_opts root@$ip 'samba-tool group removemembers havora-chat-users admin.test' && ssh $ssh_opts root@$ip \"bash /root/e2e/chat-checks.sh sync 'gesperrt @admin.test: nicht mehr in'\""
 check "admin.test bleibt draußen (nicht wieder aufgenommen)" sut "systemctl start havora-identity-directory.service && ! samba-tool group listmembers havora-chat-users | grep -qx admin.test"
 
@@ -299,8 +312,8 @@ check "rpool/hv entsperrt (Tang)" sut "timeout 120 sh -c 'until test \$(zfs get 
 check "PostgreSQL und Chat nach Neustart aktiv" sut "timeout 600 sh -c 'until systemctl --user -M hv-db@ is-active -q havora-db-postgres.service && for u in synapse mas element-web livekit lk-jwt; do systemctl --user -M hv-chat@ is-active -q havora-chat-\$u.service || exit 1; done; do sleep 5; done'"
 check "Authelia und Caddy nach Neustart aktiv" sut "timeout 420 sh -c 'until systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
 check "Chat-Container healthy nach Neustart" healthy chat "synapse mas element-web livekit lk-jwt"
-check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] ' | grep -v '$recovery'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '; exit 1"
-check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Status nach Neustart ohne WARN/CRIT" sh -c "for i in \$(seq 18); do ssh $ssh_opts root@$ip \"! /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] ' | grep -v '$recovery' | grep -vE '$expected_warn'\" && exit 0; sleep 10; done; ssh $ssh_opts root@$ip /usr/lib/check_mk_agent/local/havora | grep -v 'Havora Backup' | grep -E '^[123] '; exit 1"
+check "apply -n nach Neustart leer" sut "havora apply -n >/tmp/apply-n.txt 2>&1; grep -v '^HINWEIS' /tmp/apply-n.txt | head -20; grep -qx 'Keine Änderungen.' /tmp/apply-n.txt"
 check "Föderation nach Neustart weiter off und zu (havora-chat federation status)" sut "havora-chat federation status >/tmp/fed.txt; cat /tmp/fed.txt; grep -q '^Föderation: off' /tmp/fed.txt && grep -q '^Von außen: .* zu (HTTP 403)' /tmp/fed.txt"
 # Namespace extern ist nach dem Neustart weg: vom Server selbst
 check "Anmeldung, Chat und Anruf-Token nach Neustart" sh -c "ssh $ssh_opts root@$ip 'cd /; rm -f /root/chat-e2e.json; CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-anna && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py login e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py chat e2e-carl && CHAT_ADDR=127.0.0.1 python3 /root/chat-e2e.py call'"
