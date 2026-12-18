@@ -448,6 +448,28 @@ def step_call():
         fail("LiveKit nimmt ein falsches Token an")
     print(f"OK rtc/transports nennt call.{identity.domain()}; LiveKit-JWT für {claims.get('sub')} (Raum "
           f"{grant['room'][:24]}…), falsches OpenID-Token abgewiesen (HTTP {status}); LiveKit validiert das JWT")
+    # Stabiler Weg (MSC4143/MSC4195, Synapse >= 1.167): Transport m.livekit,
+    # Token über Synapse, das an lk-jwt-service (Application Service) weiterleitet
+    sfu = f"wss://{host('call')}/livekit/sfu"
+    stable = anna.json("GET", f"https://{host('matrix')}/_matrix/client/v1/rtc/transports")
+    if not any(t.get("type") == "m.livekit" and t.get("url") == sfu
+               for t in stable.get("rtc_transports", stable.get("transports", []))):
+        fail(f"v1/rtc/transports ohne m.livekit {sfu}: {stable}")
+    versions = anna.json("GET", f"https://{host('matrix')}/_matrix/client/versions")
+    if not versions.get("unstable_features", {}).get("org.matrix.msc4195.stable"):
+        fail("/versions ohne org.matrix.msc4195.stable")
+    answer = anna.json("POST", f"https://{host('matrix')}/_matrix/client/v1/rtc/livekit/get_token",
+                       {"room_id": room, "slot_id": "m.call#ROOM", "url": sfu, "member_id": "e2e-anna-E2ECALL"})
+    claims = jwt_claims(answer["jwt"])
+    grant = claims.get("video", {})
+    if not grant.get("roomJoin") or not grant.get("room"):
+        fail(f"get_token: JWT ohne roomJoin/room: {sorted(claims)} {grant}")
+    status, _, data = b.request("GET", f"https://{host('call')}/livekit/sfu/rtc/validate?access_token="
+                                       + urllib.parse.quote(answer["jwt"]))
+    if status != 200:
+        fail(f"LiveKit rtc/validate (stabiles Token): HTTP {status} {data[:200]!r}")
+    print(f"OK stabiler Weg: v1/rtc/transports m.livekit, /versions msc4195.stable, Token über Synapse "
+          f"→ lk-jwt-service für {claims.get('sub')}, LiveKit validiert es")
     print(f"MESSUNG LiveKit-JWT gültig bis {time.strftime('%H:%M:%S', time.localtime(claims.get('exp', 0)))}")
 
 

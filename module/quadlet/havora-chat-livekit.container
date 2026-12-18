@@ -8,7 +8,7 @@ Description=Havora: Anrufe (LiveKit)
 After=network-online.target
 
 [Container]
-Image=registry.havora-it.de/havora-chat/livekit:1.13
+Image=registry.havora-it.de/havora-chat/livekit:1.14
 ContainerName=havora-chat-livekit
 Network=host
 Volume=%h/livekit.yaml:/etc/livekit.yaml:ro

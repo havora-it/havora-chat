@@ -1,0 +1,23 @@
+{#- Registrierung von lk-jwt-service als Application Service bei Synapse
+    (ab lk-jwt-service 0.11 Pflicht). Enthält Secrets (0600 hv-chat). -#}
+# Von havora verwaltet (Modul chat) – nicht von Hand ändern.
+# lk-jwt-service als Application Service: Synapse leitet die
+# LiveKit-Endpunkte (/_matrix/client/v1/rtc/livekit/*, MSC4195) an den
+# Dienst weiter (MSC4512) und erlaubt ihm, die Raummitgliedschaft
+# eigener Nutzer abzufragen (MSC4502). Der Dienst legt keine Nutzer an
+# (exclusive: false), tritt keinen Räumen bei und bekommt keine Ereignisse
+# (url: null).
+id: lk-jwt-service
+as_token: {{ secret('lk_jwt_as_token') | tojson }}
+hs_token: {{ secret('lk_jwt_hs_token') | tojson }}
+sender_localpart: _lk_jwt_service
+namespaces:
+  users:
+    - exclusive: false
+      regex: {{ ('@.*:' ~ (config.domain.primary | replace('.', '\\.'))) | tojson }}
+url: null
+rate_limited: false
+io.element.msc4502.scopes: ["urn:matrix:client:io.element.msc4502:rooms:is_joined"]
+io.element.msc4512.proxy_prefix: "rtc/livekit"
+# lk-jwt-service auf 127.0.0.1:8070 des Hosts (169.254.1.3 im Container)
+io.element.msc4512.proxy_url: "http://169.254.1.3:8070"
