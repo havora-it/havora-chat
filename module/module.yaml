@@ -110,6 +110,10 @@ secrets:
   - {name: mas_rsa, type: rsa, bits: 2048, rotate_note: "Signierschlüssel der ID-Token: Wechsel nur mit Übergang"}
   # API-Schlüssel havora von LiveKit (lk-jwt-service, Webhooks)
   - {name: livekit_secret, type: token, rotate: restart}
+  # lk-jwt-service als Application Service bei Synapse (as_token: Dienst →
+  # Synapse, hs_token: Synapse → Dienst)
+  - {name: lk_jwt_as_token, type: token, rotate: restart}
+  - {name: lk_jwt_hs_token, type: token, rotate: restart}
   # Client des Abgleichs mit dem AD bei MAS (Admin-API, client_credentials)
   - {name: mas_admin_client, type: token, rotate: restart}
 # havora-core >= 0.50.0: release deaktiviert nach havora module purge den
@@ -242,6 +246,13 @@ files:
     mode: "0600"
     owner: hv-chat
     reload: [havora-chat-lk-jwt.service]
+    restart: true
+  # Registrierung von lk-jwt-service bei Synapse (Application Service)
+  - template: lk-jwt-registration.yaml.j2
+    dest: "{{ home }}/lk-jwt-registration.yaml"
+    mode: "0600"
+    owner: hv-chat
+    reload: [havora-chat-synapse.service]
     restart: true
   # Abgleich mit dem AD (bin/ad-sync, havora-chat-sync.timer, als root):
   # Gruppen, Räume, Zugang zur Admin-API von MAS

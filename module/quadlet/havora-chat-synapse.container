@@ -10,7 +10,7 @@ ConditionPathIsMountPoint=%h/data
 ConditionPathIsMountPoint=%h/media
 
 [Container]
-Image=registry.havora-it.de/havora-chat/synapse:1.164
+Image=registry.havora-it.de/havora-chat/synapse:1.167
 ContainerName=havora-chat-synapse
 # PostgreSQL (havora-db) und MAS erreicht der Container auf 127.0.0.1 des
 # Hosts: 169.254.1.3 (pasta --map-host-loopback)
@@ -25,6 +25,8 @@ PublishPort=127.0.0.1:8008:8008/tcp
 User=0:0
 Volume=%h/synapse.yaml:/config/homeserver.yaml:ro
 Volume=%h/synapse-log.yaml:/config/log.yaml:ro
+# Registrierung von lk-jwt-service als Application Service
+Volume=%h/lk-jwt-registration.yaml:/config/lk-jwt-registration.yaml:ro
 Volume=%h/data:/data
 Volume=%h/media:/media
 # Eigene Mail-Vorlagen (templates.custom_template_directory): deutsche

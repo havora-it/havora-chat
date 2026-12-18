@@ -1,3 +1,19 @@
+havora-chat (0.13.0) unstable; urgency=medium
+
+  * Neue Image-Linien: Synapse 1.167 (Sicherheit, kritische
+    Föderationslücken), MAS 1.31 (Sicherheit, XSS und CSRF), LiveKit 1.14
+    (Sicherheit), lk-jwt-service 0.11, BusyBox 1.38 für die Healthchecks.
+  * lk-jwt-service läuft als Application Service bei Synapse (ab 0.11
+    Pflicht): neue Registrierung lk-jwt-registration.yaml mit den Secrets
+    lk_jwt_as_token und lk_jwt_hs_token, Synapse mit msc4502_enabled und
+    msc4512_enabled, LIVEKIT_FULL_ACCESS_HOMESERVERS entfällt.
+  * matrix_rtc.transports nennt m.livekit (stabil, MSC4195) und livekit
+    (ältere Clients), beide mit url; advertise_msc4195_stable an.
+  * VM-E2E prüft zusätzlich den stabilen Weg (v1/rtc/transports,
+    v1/rtc/livekit/get_token über Synapse).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 17 Dec 2026 15:03:17 +0100
+
 havora-chat (0.12.1) unstable; urgency=medium
 
   * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille

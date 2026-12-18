@@ -28,7 +28,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-chat_*.deb >/dev/null
 for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.container quadlet/havora-chat-mas.container quadlet/havora-chat-element-web.container \
 	quadlet/havora-chat-livekit.container quadlet/havora-chat-lk-jwt.container templates/synapse.yaml.j2 \
-	templates/mas.yaml.j2 templates/element.json.j2 templates/livekit.yaml.j2 templates/lk-jwt.env.j2 \
+	templates/mas.yaml.j2 templates/element.json.j2 templates/livekit.yaml.j2 templates/lk-jwt.env.j2 templates/lk-jwt-registration.yaml.j2 \
 	templates/proxy.caddy.j2 templates/proxy-apex.caddy.j2 templates/chat.nft.j2 \
 	templates/element-branding.json.j2 templates/branding/synapse-logo.html.j2 \
 	bin/synapse-templates vorlagen/synapse/_base.html vorlagen/synapse/de/notif_mail.html; do

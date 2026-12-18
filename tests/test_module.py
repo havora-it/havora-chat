@@ -303,10 +303,16 @@ def test_synapse_basics():
     assert syn["matrix_authentication_service"] == {"enabled": True, "endpoint": "http://169.254.1.3:8085/",
                                                    "secret": "geheim-mas_matrix"}
     assert syn["enable_registration"] is False and syn["url_preview_enabled"] is False
-    assert syn["matrix_rtc"]["transports"] == [{"type": "livekit",
-                                               "livekit_service_url": "https://call.muster.de/livekit/jwt"}]
+    # Synapse >= 1.167 mit lk-jwt-service >= 0.11 als Application Service:
+    # stabiler Transport m.livekit (MSC4195) und für ältere Clients livekit
+    transport = {"url": "wss://call.muster.de/livekit/sfu",
+                 "livekit_service_url": "https://call.muster.de/livekit/jwt"}
+    assert syn["matrix_rtc"] == {"transports": [{"type": "m.livekit", **transport}, {"type": "livekit", **transport}],
+                                 "advertise_msc4195_stable": True}
     assert syn["experimental_features"] == {"msc3266_enabled": True, "msc4143_enabled": True,
-                                            "msc4222_enabled": True}
+                                            "msc4222_enabled": True, "msc4502_enabled": True,
+                                            "msc4512_enabled": True}
+    assert syn["app_service_config_files"] == ["/config/lk-jwt-registration.yaml"]
     assert syn["email"]["require_transport_security"] is True and syn["email"]["notif_from"] == "\"Chat\" <noreply@muster.de>"
     no_limit = yaml.safe_load(render("synapse.yaml.j2", configured(federation={"limit_remote_rooms": 0})))
     assert "limit_remote_rooms" not in no_limit
@@ -430,7 +436,22 @@ def test_livekit_and_jwt():
     assert nat["rtc"]["node_ip"] == "203.0.113.5"
     jwt = dict(line.split("=", 1) for line in render("lk-jwt.env.j2").splitlines() if line and line[0] != "#")
     assert jwt["LIVEKIT_URL"] == "wss://call.muster.de/livekit/sfu" and jwt["LIVEKIT_KEY"] == "havora"
-    assert jwt["LIVEKIT_FULL_ACCESS_HOMESERVERS"] == "muster.de" and jwt["LIVEKIT_JWT_BIND"] == ":8070"
+    assert jwt["LIVEKIT_JWT_BIND"] == ":8070" and "LIVEKIT_FULL_ACCESS_HOMESERVERS" not in jwt
+    # lk-jwt-service >= 0.11 nur als Application Service bei Synapse
+    assert jwt["LIVEKIT_HS_SERVER_NAME"] == "muster.de"
+    assert jwt["LIVEKIT_AS_TOKEN"] == "geheim-lk_jwt_as_token" and jwt["LIVEKIT_HS_TOKEN"] == "geheim-lk_jwt_hs_token"
+    assert jwt["LIVEKIT_CS_API_URL_OVERRIDES"] == "muster.de=http://169.254.1.3:8008"
+    reg = yaml.safe_load(render("lk-jwt-registration.yaml.j2"))
+    assert reg["as_token"] == "geheim-lk_jwt_as_token" and reg["hs_token"] == "geheim-lk_jwt_hs_token"
+    assert reg["url"] is None and reg["sender_localpart"] == "_lk_jwt_service"
+    assert reg["namespaces"] == {"users": [{"exclusive": False, "regex": "@.*:muster\\.de"}]}
+    assert reg["io.element.msc4512.proxy_prefix"] == "rtc/livekit"
+    assert reg["io.element.msc4512.proxy_url"] == "http://169.254.1.3:8070"
+    assert reg["io.element.msc4502.scopes"] == ["urn:matrix:client:io.element.msc4502:rooms:is_joined"]
+    assert "Volume=%h/lk-jwt-registration.yaml:/config/lk-jwt-registration.yaml:ro" in \
+        render("havora-chat-synapse.container", quadlet=True)
+    assert {"name": "lk_jwt_as_token", "type": "token", "rotate": "restart"} in META["secrets"]
+    assert {"name": "lk_jwt_hs_token", "type": "token", "rotate": "restart"} in META["secrets"]
 
 
 def with_turn(**turn):
@@ -645,7 +666,7 @@ def test_quadlet_mas_reads_config():
 
 
 def test_quadlet_healthcheck_tools():
-    image = "registry.havora-it.de/havora-chat/busybox:1.37"
+    image = "registry.havora-it.de/havora-chat/busybox:1.38"
     for name in ("havora-chat-mas", "havora-chat-lk-jwt"):
         q = parse(render(f"{name}.container", quadlet=True))
         c = q["Container"]
