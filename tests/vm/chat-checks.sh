@@ -34,6 +34,14 @@ mas-users)
 	# ohne Systemkonto und Bots der Module (havora-*)
 	expect "$2" "$(sql mas "select count(*) from users where username not like 'havora-%'")" "Nutzer in MAS"
 	;;
+mas-names)
+	# Nutzernamen in MAS (ohne havora-*), sortiert, mit Leerzeichen getrennt
+	expect "$2" "$(sql mas "select coalesce(string_agg(username, ' ' order by username), '') from users where username not like 'havora-%'")" "Nutzer in MAS"
+	;;
+mas-has)
+	# mas-has <localpart>: Konto besteht in MAS
+	expect 1 "$(sql mas "select count(*) from users where username = '$2'")" "@$2 in MAS"
+	;;
 mas-accounts)
 	# Nutzer (ohne havora-*), Verknüpfungen, Passwörter
 	expect "$2" "$(sql mas "select count(*) from users where username not like 'havora-%'; select count(*) from upstream_oauth_links; select count(*) from user_passwords" | xargs)" "Nutzer, Verknüpfungen, Passwörter"

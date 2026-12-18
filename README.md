@@ -173,7 +173,7 @@ python3 ../freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
 ### E2E auf der VM
 
 ```
-tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, db, chat)
+tests/vm/eingabe.sh <arbeitsbereich> <eingabe>   # lokal: Pakete bauen (core, firewall, crowdsec, proxy, identity, antivirus, db, valkey, schema, archive-keyring, chat; ohne havora-standard)
 tests/vm/run-e2e.sh <eingabe> [--keep]           # auf dem Proxmox der Sandbox, VM 9291 (10.91.0.191), 16 GB RAM
 ```
 
