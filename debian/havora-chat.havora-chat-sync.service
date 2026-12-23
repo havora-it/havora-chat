@@ -5,8 +5,7 @@ After=havora-unlock.service
 # Nur mit entsperrten Daten (Home von hv-chat, AD)
 ConditionPathIsMountPoint=/srv/hv/chat
 ConditionPathExists=/etc/havora/chat-sync.json
-StartLimitIntervalSec=1h
-StartLimitBurst=10
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -14,7 +13,13 @@ ExecStart=/usr/share/havora/modules/chat/bin/ad-sync sync
 StateDirectory=havora-chat
 StateDirectoryMode=0700
 TimeoutStartSec=900
-# Gescheiterter Lauf (z. B. MAS startet gerade neu): nach einer Minute noch
-# einmal statt erst mit dem nächsten Timer-Lauf in 15 min
+# Gescheiterter Lauf (Ersteinrichtung: Samba, Synapse und MAS starten noch; später
+# z. B. ein Neustart): Wiederholung mit wachsendem Abstand, 30 s bis 15 min
+# (RestartSteps, systemd >= 254), ohne Startlimit. So landet die Unit nie
+# in failed (start-limit-hit), und der Timer bleibt nicht stehen; einen
+# dauerhaft scheiternden Abgleich meldet havora status (WARN, nach einer
+# Stunde ohne Erfolg CRIT).
 Restart=on-failure
-RestartSec=1min
+RestartSec=30s
+RestartSteps=6
+RestartMaxDelaySec=15min
