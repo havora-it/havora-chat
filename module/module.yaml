@@ -116,6 +116,17 @@ secrets:
   - {name: lk_jwt_hs_token, type: token, rotate: restart}
   # Client des Abgleichs mit dem AD bei MAS (Admin-API, client_credentials)
   - {name: mas_admin_client, type: token, rotate: restart}
+# Stufe für Neustarts (ADR 0058, havora-core >= 0.185.0): wann außerhalb des
+# Wartungsfensters neu gestartet werden darf.
+# Element Web liefert nur statische Dateien (instant); Synapse und MAS:
+# Clients holen nach (session); LiveKit und lk-jwt-service trennen laufende
+# Calls (window)
+restart:
+  default: session
+  units:
+    havora-chat-element-web: {class: instant}
+    havora-chat-livekit: {class: window}
+    havora-chat-lk-jwt: {class: window}
 # havora-core >= 0.50.0: release deaktiviert nach havora module purge den
 # Bot des entfernten Moduls (bin/hooks)
 hooks:
