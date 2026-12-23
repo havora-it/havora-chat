@@ -1,3 +1,17 @@
+havora-chat (0.15.0) unstable; urgency=medium
+
+  * Belegt-Prüfung rooms (ADR 0058 Schritt 2, freehold-core#223, Art call):
+    bin/busy-rooms fragt die Server-API von LiveKit (ListRooms auf
+    127.0.0.1, JWT HS256 aus dem API-Schlüssel havora) und meldet Räume mit
+    Teilnehmern als belegt, ohne Namen. havora-chat-livekit und
+    havora-chat-lk-jwt verweisen darauf; havora-core wertet sie ab 0.186.0
+    aus und hält damit jeden Neustart auf, solange ein Anruf läuft.
+    LiveKit läuft nicht: frei; nicht feststellbar: Exit 2.
+  * bin/who-rooms (who der Prüfung): Räume mit Teilnehmern (ListParticipants)
+    für den Admin, Anzeigename und Matrix-Konto, nur auf Anfrage.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 24 Dec 2026 01:00:00 +0100
+
 havora-chat (0.14.0) unstable; urgency=medium
 
   * Stufen (ADR 0058): Element Web instant, Synapse und MAS session,

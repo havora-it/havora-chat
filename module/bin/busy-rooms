@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""Belegt-Prüfung rooms (ADR 0058, kind call): laufende Anrufe in LiveKit.
+
+havora-core ruft das Skript als root auf (cwd /, stdin leer, Umgebung
+HAVORA_MODULE, HAVORA_USER, HAVORA_HOME, HAVORA_BUSY_ID), bevor
+havora-chat-livekit bzw. havora-chat-lk-jwt neu starten. LiveKit läuft mit
+Network=host; die Server-API (Twirp, RoomService) liegt auf
+127.0.0.1:<port> aus livekit.yaml. Anmeldung mit einem kurzlebigen JWT
+(HS256, 60 s) aus dem API-Schlüssel havora (keys in livekit.yaml, 0600
+hv-chat). Der Schlüssel wird nie ausgegeben.
+
+  busy-rooms          Exit 0 frei, 1 belegt, 2 nicht feststellbar; stdout
+                      eine Zeile JSON {"busy", "reason", "count"}, ohne Namen.
+                      Belegt sind Räume mit mindestens einem Teilnehmer.
+  busy-rooms --who    nur auf Anfrage des Admins (bin/who-rooms): Räume und
+                      Teilnehmer als JSON {"rooms": [{"room", "participants":
+                      [{"name", "account"?}]}]}.
+
+LiveKit läuft nicht (Verbindung abgewiesen bzw. keine livekit.yaml): frei.
+Nur Standardbibliothek und python3-yaml (Abhängigkeit von havora-core).
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import yaml
+
+FREE, BUSY, UNKNOWN = 0, 1, 2
+API_KEY = "havora"
+TIMEOUT = 4
+# Matrix-Konto aus der LiveKit-Identität von lk-jwt-service
+# (@nutzer:server:GERÄT bzw. @nutzer:server)
+MATRIX_ID = re.compile(r"^(@[^:\s]+:[^:\s]+)(?::[^\s]*)?$")
+
+
+class NotRunning(Exception):
+    pass
+
+
+class CheckError(Exception):
+    pass
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def token(secret, grant, now=None, lifetime=60):
+    """JWT (HS256) für die LiveKit-Server-API: iss = API-Schlüssel, video = Rechte."""
+    now = int(time.time() if now is None else now)
+    header = {"alg": "HS256", "typ": "JWT"}
+    claims = {"iss": API_KEY, "sub": "havora-busy", "nbf": now - 5, "exp": now + lifetime, "video": grant}
+    signing = b64url(json.dumps(header, separators=(",", ":")).encode()) + "." + \
+        b64url(json.dumps(claims, separators=(",", ":")).encode())
+    sig = hmac.new(secret.encode(), signing.encode(), hashlib.sha256).digest()
+    return signing + "." + b64url(sig)
+
+
+def settings(home):
+    """(port, secret) aus livekit.yaml; NotRunning, wenn die Datei fehlt."""
+    path = Path(home) / "livekit.yaml"
+    try:
+        conf = yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError as e:
+        raise NotRunning("livekit.yaml fehlt") from e
+    except (OSError, yaml.YAMLError) as e:
+        raise CheckError(f"livekit.yaml nicht lesbar ({type(e).__name__})") from e
+    secret = (conf.get("keys") or {}).get(API_KEY)
+    if not secret:
+        raise CheckError("API-Schlüssel havora fehlt in livekit.yaml")
+    return int(conf.get("port") or 7880), str(secret)
+
+
+class LiveKit:
+    def __init__(self, port, secret, opener=urllib.request.urlopen):
+        self.base = f"http://127.0.0.1:{port}/twirp/livekit.RoomService/"
+        self.secret, self.opener = secret, opener
+
+    def call(self, method, body, grant):
+        req = urllib.request.Request(self.base + method, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": "Bearer " + token(self.secret, grant)})
+        try:
+            with self.opener(req, timeout=TIMEOUT) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise CheckError(f"LiveKit {method}: HTTP {e.code}") from e
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, ConnectionRefusedError):
+                raise NotRunning("Verbindung abgewiesen") from e
+            raise CheckError(f"LiveKit {method}: {e.reason}") from e
+        except ConnectionRefusedError as e:
+            raise NotRunning("Verbindung abgewiesen") from e
+        except (OSError, ValueError) as e:
+            raise CheckError(f"LiveKit {method}: {type(e).__name__}") from e
+
+    def rooms(self):
+        return self.call("ListRooms", {}, {"roomList": True}).get("rooms") or []
+
+    def participants(self, room):
+        data = self.call("ListParticipants", {"room": room}, {"roomAdmin": True, "room": room})
+        return data.get("participants") or []
+
+
+def number(room, *keys):
+    for key in keys:
+        if key in room:
+            try:
+                return int(room[key])
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def evaluate(rooms):
+    """Ergebnis der Belegt-Prüfung aus ListRooms: (Exit-Code, JSON)."""
+    active = [r for r in rooms if number(r, "num_participants", "numParticipants") > 0]
+    people = sum(number(r, "num_participants", "numParticipants") for r in active)
+    if not active:
+        return FREE, {"busy": False, "reason": "kein laufender Anruf", "count": 0}
+    rooms_text = "1 Raum" if len(active) == 1 else f"{len(active)} Räume"
+    people_text = "1 Teilnehmer" if people == 1 else f"{people} Teilnehmern"
+    return BUSY, {"busy": True, "reason": f"{rooms_text} mit {people_text}", "count": len(active)}
+
+
+def person(participant):
+    """Anzeige für den Admin: Name, sonst Matrix-Konto aus der Identität."""
+    identity = str(participant.get("identity") or "")
+    match = MATRIX_ID.match(identity)
+    account = match.group(1) if match else None
+    name = str(participant.get("name") or "").strip() or account or "ohne Namen"
+    entry = {"name": name}
+    if account:
+        entry["account"] = account
+    return entry
+
+
+def who(api):
+    out = []
+    for room in api.rooms():
+        if number(room, "num_participants", "numParticipants") <= 0:
+            continue
+        name = str(room.get("name") or "")
+        # Versteckte Teilnehmer (Aufzeichnung, Agenten) nicht anzeigen
+        people = [person(p) for p in api.participants(name)
+                  if not (p.get("permission") or {}).get("hidden")]
+        if people:
+            out.append({"room": name, "participants": people})
+    return {"rooms": out}
+
+
+def main(argv, env=os.environ, api_factory=LiveKit):
+    home = env.get("HAVORA_HOME", "/srv/hv/chat")
+    show_who = argv[:1] == ["--who"]
+    try:
+        api = api_factory(*settings(home))
+        if show_who:
+            result = who(api)
+            code = FREE
+        else:
+            code, result = evaluate(api.rooms())
+    except NotRunning:
+        if show_who:
+            result = {"rooms": []}
+        else:
+            result = {"busy": False, "reason": "läuft nicht", "count": 0}
+        code = FREE
+    except CheckError as e:
+        if show_who:
+            print(f"Teilnehmer nicht feststellbar: {e}", file=sys.stderr)
+        else:
+            print(json.dumps({"busy": True, "reason": f"nicht feststellbar: {e}", "count": 0}, ensure_ascii=False))
+        return UNKNOWN
+    print(json.dumps(result, ensure_ascii=False))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
