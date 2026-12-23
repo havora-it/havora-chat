@@ -1,3 +1,11 @@
+havora-chat (0.14.0) unstable; urgency=medium
+
+  * Stufen (ADR 0058): Element Web instant, Synapse und MAS session,
+    LiveKit und lk-jwt-service window.
+  * Braucht havora-core >= 0.185.0 (restart im Modulvertrag).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 14:00:00 +0100
+
 havora-chat (0.13.1) unstable; urgency=medium
 
   * havora-chat-sync.service: Wiederholung nach einem gescheiterten Lauf
