@@ -722,3 +722,20 @@ def test_status_services_down(tmp_path):
     names = re.findall(r'^\d "([^"]+)"', out, re.MULTILINE)
     assert names == ["Chat", "Chat-Anmeldung", "Chat im Browser", "Anrufe", "Chat-Föderation", "Chat-Abgleich",
                      "Chat-Bot-Tokens"]
+
+
+def test_sync_unit_retries_with_backoff_without_start_limit():
+    """Abgleich (Timer): Wiederholung mit wachsendem Abstand, ohne Startlimit (freehold-chat#32).
+
+    Bei der Ersteinrichtung startet der Timer den Abgleich, bevor Samba und
+    die Anwendung bereit sind; mit Startlimit stand die Unit danach auf
+    failed (start-limit-hit), ohne Restart bis zum nächsten Timer-Lauf."""
+    lines = [line.strip() for line in (ROOT / "debian" / "havora-chat.havora-chat-sync.service").read_text().splitlines()
+             if line.strip() and not line.startswith("#")]
+    assert "StartLimitIntervalSec=0" in lines
+    assert not [line for line in lines if line.startswith("StartLimitBurst=")]
+    for wanted in ("Type=oneshot", "Restart=on-failure", "RestartSec=30s", "RestartSteps=6",
+                   "RestartMaxDelaySec=15min"):
+        assert wanted in lines, wanted
+    timer = (ROOT / "debian" / "havora-chat.havora-chat-sync.timer").read_text()
+    assert "OnUnitActiveSec=15min" in timer and "WantedBy=timers.target" in timer

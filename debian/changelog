@@ -1,3 +1,15 @@
+havora-chat (0.13.1) unstable; urgency=medium
+
+  * havora-chat-sync.service: Wiederholung nach einem gescheiterten Lauf
+    mit wachsendem Abstand (30 s bis 15 min, RestartSteps) statt jede
+    Minute mit Startlimit 10 je Stunde. Bei der Ersteinrichtung startet der
+    Timer den Abgleich, bevor Samba, Synapse und MAS bereit sind; nach rund
+    elf Minuten stand die Unit auf failed (start-limit-hit, freehold-chat#32).
+    Einen dauerhaft scheiternden Abgleich meldet havora status weiterhin
+    (Chat-Abgleich: WARN, nach einer Stunde ohne Erfolg CRIT).
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 23 Dec 2026 03:23:00 +0100
+
 havora-chat (0.13.0) unstable; urgency=medium
 
   * Neue Image-Linien: Synapse 1.167 (Sicherheit, kritische
