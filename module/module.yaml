@@ -120,13 +120,24 @@ secrets:
 # Wartungsfensters neu gestartet werden darf.
 # Element Web liefert nur statische Dateien (instant); Synapse und MAS:
 # Clients holen nach (session); LiveKit und lk-jwt-service trennen laufende
-# Calls (window)
+# Calls (window) und warten, solange ein Raum Teilnehmer hat (busy rooms)
 restart:
   default: session
   units:
     havora-chat-element-web: {class: instant}
-    havora-chat-livekit: {class: window}
-    havora-chat-lk-jwt: {class: window}
+    havora-chat-livekit: {class: window, busy: [rooms]}
+    havora-chat-lk-jwt: {class: window, busy: [rooms]}
+# Belegt-Prüfung (ADR 0058 Schritt 2, ausgewertet ab havora-core 0.186.0):
+# Räume mit Teilnehmern über die Server-API von LiveKit (ListRooms auf
+# 127.0.0.1, JWT aus dem API-Schlüssel havora). call: hält jeden Neustart
+# auf. who: Räume und Teilnehmer (ListParticipants), nur auf Anfrage des
+# Admins
+busy:
+  - id: rooms
+    kind: call
+    command: [bin/busy-rooms]
+    timeout: 10s
+    who: [bin/who-rooms]
 # havora-core >= 0.50.0: release deaktiviert nach havora module purge den
 # Bot des entfernten Moduls (bin/hooks)
 hooks:

@@ -35,6 +35,8 @@ for f in module.yaml schema.json bin/status quadlet/havora-chat-synapse.containe
 	test -f "/usr/share/havora/modules/chat/$f"
 done
 test -x /usr/share/havora/modules/chat/bin/status
+test -x /usr/share/havora/modules/chat/bin/busy-rooms
+test -x /usr/share/havora/modules/chat/bin/who-rooms
 test -x /usr/share/havora/modules/chat/bin/ad-sync
 test -x /usr/share/havora/modules/chat/bin/synapse-templates
 test -f /usr/share/havora/modules/chat/templates/ad-sync.json.j2
