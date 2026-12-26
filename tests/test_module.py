@@ -528,12 +528,14 @@ def handle(block, matcher):
 
 @pytest.mark.parametrize("config", ["default", "clients", "federation"])
 def test_proxy_admin_always_internal(config):
-    """/_synapse/admin und /_synapse/mas immer intern, auch wenn matrix öffentlich ist."""
+    """/_synapse/admin und /_synapse/mas immer intern und nur für die Verwaltung (ADR 0056), auch wenn
+    matrix öffentlich ist."""
     cfg = {"default": CONFIG, "clients": public(), "federation": configured(federation={"mode": "open"})}[config]
     matrix = site(render("proxy.caddy.j2", cfg), "matrix.muster.de")
     admin = handle(matrix, "@chat_admin")
     assert "@chat_admin path /_synapse/admin/* /_synapse/mas/*" in matrix
-    assert admin.index("import havora-only-internal") < admin.index("reverse_proxy 127.0.0.1:8008")
+    assert admin.index("import havora-only-admin") < admin.index("reverse_proxy 127.0.0.1:8008")
+    assert "havora-only-internal" not in admin
 
 
 def test_proxy_visibility():
