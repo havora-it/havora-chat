@@ -7,8 +7,8 @@
 # übernimmt MAS (compat). Erreichbar nach ADR 0042: öffentlich, wenn
 # chat.clients öffentlich ist oder die Föderation an ist (chat.federation,
 # required), sonst intern. Die Verwaltungs-Schnittstellen von Synapse
-# (/_synapse/admin, /_synapse/mas) immer nur intern (havora-only-internal,
-# havora-proxy >= 0.24.0, dieselben Netze wie havora-internal).
+# (/_synapse/admin, /_synapse/mas) immer nur für die Verwaltung (havora-only-admin,
+# havora-proxy >= 0.40.0, ohne die Rollen user und device, ADR 0056).
 {{ hostname('matrix') }} {
 	import havora-{{ visibility('matrix') }}
 	@chat_wk_server path /.well-known/matrix/server
@@ -28,7 +28,9 @@
 	}
 	@chat_admin path /_synapse/admin/* /_synapse/mas/*
 	handle @chat_admin {
-		import havora-only-internal
+		# nur für die Verwaltung: Mitarbeiter-Geräte über WireGuard (Rolle
+		# user) bekommen 403 (havora-only-admin ab havora-proxy 0.40.0, ADR 0056)
+		import havora-only-admin
 		reverse_proxy 127.0.0.1:8008
 	}
 {%- if fed == 'off' %}
